@@ -17,6 +17,7 @@ class CheckCollection:
     @pytest.hookimpl(tryfirst=True)
     def pytest_configure(self, config):
         config.stash[plugin.CHECK_FAILURES] = self.failures
+        config.stash[plugin.CHECK_MODE] = True
 
     def pytest_collectreport(self, report):
         if report.failed:

@@ -22,7 +22,7 @@ helper = lambda: launch()
 def test_lambda():
     helper()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     assert "INTERNALERROR" not in result.stderr.str() + result.stdout.str()
     assert result.ret == pytest.ExitCode.USAGE_ERROR
 
@@ -37,5 +37,5 @@ def test_instance():
     runner = Runner()
     runner.launch()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR

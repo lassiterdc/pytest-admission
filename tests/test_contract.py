@@ -6,7 +6,7 @@ import pytest
 
 
 def run(project, *args):
-    return project.runpytest_subprocess("-p", "pytest_admission.plugin", *args)
+    return project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", *args)
 
 
 def record(project, count):

@@ -27,7 +27,7 @@ path = "{filename}"
 format = "{format}"
 {field_line}
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only", "-q")
     assert result.ret == (pytest.ExitCode.USAGE_ERROR if missing else 0)
     if missing:
         result.stderr.fnmatch_lines(["*entry names no item: test_items.py::test_missing*"])
@@ -64,7 +64,7 @@ def test_known(value): pass
 path = "nodes.txt"
 format = "lines"
 ''')
-    assert project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q").ret == 0
+    assert project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only", "-q").ret == 0
 
 
 @pytest.mark.parametrize("config,key", [
@@ -77,7 +77,7 @@ format = "lines"
 def test_selection_configuration_errors_name_field(admission_project, config, key):
     project = admission_project
     project.makepyprojecttoml("[tool.pytest-admission]\n" + config)
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines([f"*{key}:*"])
 

@@ -46,7 +46,7 @@ def simulation():
 def test_reaches({argument}):
     pass
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines(["*simulation_list missing simulation-bearing tests:*"])
     record, = artifact(project).values()
@@ -68,7 +68,7 @@ def test_dynamic():
     name = "launch"
     getattr(launch_site, name)()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*pytest-admission: refused sink launch_site:launch*"])
     record, = artifact(project).values()
@@ -87,7 +87,7 @@ from launch_site import launch
 def test_direct():
     launch()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     result.assert_outcomes(failed=1)
     record, = artifact(project).values()
     assert record["routes"][0][-1] == "launch_site:launch"
@@ -102,7 +102,7 @@ import launch_site
 def test_candidate():
     launch_site.unknown()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     record, = artifact(project).values()
     assert record["tier"] == "simulation-bearing"
@@ -115,7 +115,7 @@ def test_unrelated_unresolved_calls_are_counted(admission_project):
 def test_fast():
     assert len([1]) == 1
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     result.assert_outcomes(passed=1)
     record, = artifact(project).values()
     assert record["tier"] == "fast"
@@ -130,7 +130,7 @@ def test_fast():
 def test_invalid_walk_configuration(admission_project, extra, key):
     project = admission_project
     project.makepyprojecttoml('[tool.pytest-admission]\n' + extra)
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines([f"*{key}:*"])
 
@@ -152,7 +152,7 @@ from helper import intermediary
 def test_outside_root():
     intermediary()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     result.assert_outcomes(failed=1)
     record, = artifact(project).values()
     assert record["tier"] == "fast"
@@ -171,7 +171,65 @@ def recursive():
 def test_recursive():
     recursive()
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     record, = artifact(project).values()
     assert record["routes"][0][-1] == "launch_site:launch"
+
+
+def test_each_function_and_module_parsed_once(tmp_path, monkeypatch):
+    import ast
+    import importlib.util
+    from types import SimpleNamespace
+
+    from pytest_admission.walk import ReachWalk
+
+    source = '''import math
+
+def shared():
+    shared()
+    missing()
+    math.launch()
+
+def fixture():
+    shared()
+
+def first():
+    shared()
+
+def second():
+    shared()
+'''
+    path = tmp_path / "cached_walk_case.py"
+    path.write_text(source)
+    spec = importlib.util.spec_from_file_location("cached_walk_case", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    parsed = []
+    original = ast.parse
+
+    def counting_parse(text, *args, **kwargs):
+        parsed.append(text)
+        return original(text, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", counting_parse)
+    closure = SimpleNamespace(name2fixturedefs={
+        "fixture": [SimpleNamespace(func=module.fixture)],
+    })
+    walk = ReachWalk((tmp_path,), ("math:launch",))
+    records = []
+    for func in (module.first, module.second, module.first):
+        item = SimpleNamespace(obj=func, fixturenames=["fixture"], _fixtureinfo=closure)
+        records.append(walk.item(item).as_dict())
+    assert len(parsed) == 5  # Four functions and their shared module.
+    assert parsed.count(source) == 1
+    assert len(walk.analysis) == 4
+    assert records[0] == records[2]
+    for record in records:
+        assert record["tier"] == "simulation-bearing"
+        assert record["sinks"] == ["math:launch"]
+        assert record["unresolved_calls"] == 1
+        assert len(record["routes"]) == 1
+        assert record["routes"][0][-2:] == ["cached_walk_case:shared", "math:launch"]
+    assert records[0]["routes"][0][0] == "cached_walk_case:first"
+    assert records[1]["routes"][0][0] == "cached_walk_case:second"

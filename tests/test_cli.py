@@ -150,3 +150,54 @@ def test_console_entrypoint_targets_dispatcher():
     metadata = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
     assert metadata["project"]["scripts"]["pytest-admission"] == "pytest_admission.cli:main"
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", metadata["project"]["version"])
+
+
+def test_source_collections_start_before_population_collection(contract_project):
+    project, commit = contract_project
+    project.makepyprojecttoml('''
+[tool.pytest-admission]
+registry = "contracts.toml"
+record = "admission_record.json"
+[[tool.pytest-admission.jobs]]
+name = "unit"
+sources = [{workflow="ci.yml", job="unit"}]
+''')
+    (project.path / "ci.yml").write_text("jobs:\n  unit:\n    steps:\n      - run: pytest\n")
+    project.makeconftest('''
+from threading import Event
+import pytest
+from pytest_admission import selection
+
+source_started = Event()
+population_started = Event()
+original = selection.collect_source
+
+def overlapping_source(root, invocation):
+    source_started.set()
+    assert population_started.wait(10), "population did not overlap source"
+    return original(root, invocation)
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    if not config.getoption("admission_source"):
+        patch = pytest.MonkeyPatch()
+        patch.setattr(selection, "collect_source", overlapping_source)
+        config.add_cleanup(patch.undo)
+''')
+    project.makepyfile(test_overlap='''
+from conftest import source_started, population_started
+from pathlib import Path
+
+# Source-mode subprocesses do not start another collection.
+if not Path("population_collected").exists():
+    assert source_started.wait(10), "source did not start at configure"
+    Path("population_collected").touch()
+    population_started.set()
+
+def test_selected():
+    raise AssertionError("collection must not run bodies")
+''')
+    set_count(project, 1)
+    commit()
+    assert run(project, "check").ret == 0
+    assert (project.path / "population_collected").exists()
