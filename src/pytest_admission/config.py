@@ -45,6 +45,7 @@ class AdmissionConfig:
     jobs: tuple[Job, ...] = ()
     launchers: tuple[str, ...] = ()
     hand_kept_lists: tuple[HandKeptList, ...] = ()
+    simulation_lists: tuple[HandKeptList, ...] = ()
 
 
 def _invalid(key: str, reason: str) -> pytest.UsageError:
@@ -83,7 +84,7 @@ def read_config(root: Path) -> AdmissionConfig:
     if not isinstance(table, dict):
         raise _invalid("pytest-admission", "expected a table")
     _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record",
-                          "jobs", "launchers", "hand_kept_lists"})
+                          "jobs", "launchers", "hand_kept_lists", "simulation_lists"})
     sinks = _strings(table.get("sinks", []), "sinks")
     for sink in sinks:
         module, separator, attribute = sink.partition(":")
@@ -122,11 +123,11 @@ def read_config(root: Path) -> AdmissionConfig:
         paths[key] = value
     if (paths["registry"] is None) != (paths["record"] is None):
         raise _invalid("registry/record", "must be configured together")
-    jobs, launchers, lists = _selection_config(table, root)
+    jobs, launchers, lists, simulation_lists = _selection_config(table, root)
     return AdmissionConfig(
         sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
         registry=paths["registry"], record=paths["record"],
-        jobs=jobs, launchers=launchers, hand_kept_lists=lists,
+        jobs=jobs, launchers=launchers, hand_kept_lists=lists, simulation_lists=simulation_lists,
     )
 
 
@@ -169,17 +170,20 @@ def _selection_config(table: dict, root: Path):
     launchers = _strings(table.get("launchers", []), "launchers")
     for launcher in launchers:
         path(launcher, "launchers")
-    lists = []
-    for row in tables("hand_kept_lists"):
-        _unknown_keys(row, {"path", "format", "field"}, "hand_kept_lists.")
-        file = path(row.get("path"), "hand_kept_lists.path")
-        format = row.get("format")
-        if format not in ("lines", "toml", "python"):
-            raise _invalid("hand_kept_lists.format", "expected lines, toml or python")
-        field = row.get("field")
-        if format != "lines" and (not isinstance(field, str) or not field.strip()):
-            raise _invalid("hand_kept_lists.field", "expected a non-empty field name")
-        if format == "lines" and field is not None:
-            raise _invalid("hand_kept_lists.field", "lines format has no field")
-        lists.append(HandKeptList(file, format, field))
-    return tuple(jobs), launchers, tuple(lists)
+    def read_declarations(key):
+        lists = []
+        for row in tables(key):
+            _unknown_keys(row, {"path", "format", "field"}, f"{key}.")
+            file = path(row.get("path"), f"{key}.path")
+            format = row.get("format")
+            if format not in ("lines", "toml", "python"):
+                raise _invalid(f"{key}.format", "expected lines, toml or python")
+            field = row.get("field")
+            if format != "lines" and (not isinstance(field, str) or not field.strip()):
+                raise _invalid(f"{key}.field", "expected a non-empty field name")
+            if format == "lines" and field is not None:
+                raise _invalid(f"{key}.field", "lines format has no field")
+            lists.append(HandKeptList(file, format, field))
+        return tuple(lists)
+
+    return tuple(jobs), launchers, read_declarations("hand_kept_lists"), read_declarations("simulation_lists")
