@@ -9,9 +9,17 @@ import pytest
 from pytest_admission.config import AdmissionConfig, read_config
 from pytest_admission.refusal import install_refusals
 from pytest_admission.walk import ReachWalk
+from pytest_admission.contract import check_contracts
 
 
 ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.getgroup("admission").addoption(
+        "--base", dest="admission_base", default="HEAD",
+        help="Git revision whose merge-base with HEAD defines changed tests.",
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -19,8 +27,10 @@ def pytest_configure(config: pytest.Config) -> None:
     admission = read_config(config.rootpath)
     config.stash[ADMISSION_CONFIG] = admission
     install_refusals(config, admission)
+    config.addinivalue_line("markers", "contract(name): registered test contract")
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     admission = config.stash[ADMISSION_CONFIG]
     walk = ReachWalk(
@@ -43,6 +53,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     directory.mkdir(parents=True, exist_ok=True)
     artifact = directory / f"{uuid4().hex}.json"
     artifact.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+    if admission.registry is not None:
+        check_contracts(config, items, admission)
     if refused:
         raise pytest.UsageError(
             "pytest-admission: simulation_list missing simulation-bearing tests:\n"

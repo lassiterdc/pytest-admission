@@ -53,8 +53,8 @@ The plugin is a test guard, not a sandbox: it does not intercept aliases that
 were already copied before configuration or launches outside declared sinks.
 
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
-`sinks`, `relax`, `project_roots`, and `simulation_list`; `relax` accepts only
-`env` and `values`. Unknown keys,
+`sinks`, `relax`, `project_roots`, `simulation_list`, `registry`, and `record`;
+`relax` accepts only `env` and `values`. Unknown keys,
 malformed tables, malformed callable names, non-string or duplicate array
 entries, missing relaxation fields, and unresolvable/non-callable sinks fail
 configuration with an error naming the field or sink. `sinks` may be empty;
@@ -81,3 +81,41 @@ ID, with `tier`, `sinks`, `routes` (call chains), and `unresolved_calls`. The
 artifact is written even when admission fails. Tier is also exposed as the
 `admission_tier` item user property. The walk does not execute user calls and is
 not a proof of absence of simulation; runtime refusal remains independent.
+
+## Contract admission
+
+Enable the contract check by configuring both project-relative paths:
+
+```toml
+[tool.pytest-admission]
+registry = "tests/contracts.toml"
+record = "tests/admission_record.json"
+```
+
+The registry is a TOML `contracts` table keyed by contract name (its values
+may hold descriptions), or `contracts = ["name", ...]`. An empty file is an
+empty registry. Mark each covered test with `@pytest.mark.contract("name")`.
+Unknown names, multiple markers on one item, malformed markers, and registered
+names with no collected item fail admission.
+
+Run the whole collection with `pytest --base <revision>`. Git's committed
+`<revision>...HEAD` diff defines added or edited tests; their function spans
+include decorators. Unmarked changed definitions fail. `--base` defaults to
+`HEAD` for an unchanged-tree run; pass the review base to check a change.
+The unmarked count counts collected items, including each parametrized case,
+and must equal the record's `unmarked_tests`. It may not rise above the base
+record, and removing an unmarked item requires lowering the record in the
+same change. A zero record permits no unmarked item.
+
+```sh
+pytest-admission record
+# Source-checkout alternative:
+python -m pytest_admission.record record --root .
+```
+
+This command is the only record writer. It collects without running test
+bodies or fixtures, initializes a missing record, or lowers an existing count.
+It refuses an increase and leaves the file untouched on collection or
+admission errors. JSON `gaps` (the selection-coverage record) is preserved.
+Ordinary pytest sessions never rewrite the admission record. Commit the
+record together with the tests that lower it.
