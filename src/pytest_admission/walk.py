@@ -44,6 +44,18 @@ class ReachWalk:
             except (TypeError, OSError, SyntaxError):
                 result.unresolved_calls += 1
                 return
+            definition = tree.body[0]
+            if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                body = definition.body
+            else:
+                # inspect.getsource(lambda) returns its enclosing statement,
+                # not a FunctionDef. Multiple lambdas cannot be distinguished
+                # safely from that source alone.
+                lambdas = [node for node in ast.walk(tree) if isinstance(node, ast.Lambda)]
+                if func.__name__ != "<lambda>" or len(lambdas) != 1:
+                    result.unresolved_calls += 1
+                    return
+                body = [lambdas[0].body]
             name = f"{func.__module__}:{func.__qualname__}"
             chain = route + [name]
             bindings = dict(func.__globals__)
@@ -93,6 +105,13 @@ class ReachWalk:
                 if isinstance(expr, ast.Attribute):
                     prefix, owner = resolve(expr.value)
                     return f"{prefix}.{expr.attr}", inspect.getattr_static(owner, expr.attr, None)
+                if isinstance(expr, ast.Call):
+                    dotted, constructor = resolve(expr.func)
+                    # A constructor result has a known class identity without
+                    # executing it. Do not assume ordinary factories return
+                    # an instance of their own callable.
+                    if inspect.isclass(constructor):
+                        return dotted, constructor
                 return "", None
 
             # Only the callable body is walked: decorators, defaults and nested
@@ -110,7 +129,7 @@ class ReachWalk:
                         yield node
                     yield from calls(ast.iter_child_nodes(node))
 
-            for call in calls(tree.body[0].body):
+            for call in calls(body):
                 dotted, target = resolve(call.func)
                 sink = self.sinks.get(dotted)
                 if sink is None and target is None and isinstance(call.func, ast.Attribute):
