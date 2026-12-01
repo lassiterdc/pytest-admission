@@ -195,3 +195,131 @@ def test_workflow_redirect_preserves_numeric_arguments(tmp_path, options, expect
     invocations = source_invocations(tmp_path, Source("ci.yml", "unit"), ())
     assert len(invocations) == 1
     assert invocations[0].args == ("tests", *expected)
+
+
+def workflow_invocations(tmp_path, command, *, env=None, job_env=None, step_env=None, matrix=None):
+    job = {"steps": [{"env": step_env or {}, "run": command}], "env": job_env or {}}
+    if matrix is not None:
+        job["strategy"] = {"matrix": matrix}
+    (tmp_path / "ci.yml").write_text(json.dumps({"env": env or {}, "jobs": {"unit": job}}))
+    return source_invocations(tmp_path, Source("ci.yml", "unit"), ())
+
+
+@pytest.mark.parametrize("reference", [
+    pytest.param('"${SHARD}/${SHARD_COUNT}"', id="braced"),
+    pytest.param('"$SHARD/$SHARD_COUNT"', id="unbraced"),
+    pytest.param('"${SHARD}/$SHARD_COUNT"', id="mixed"),
+])
+@pytest.mark.parametrize("job_env,step_env,expected", [
+    pytest.param({}, {}, "1/8", id="workflow"),
+    pytest.param({"SHARD": 2}, {}, "2/8", id="job"),
+    pytest.param({"SHARD": 2}, {"SHARD": 3}, "3/8", id="step"),
+])
+def test_workflow_env_references_use_nearest_mapping(tmp_path, reference, job_env, step_env, expected):
+    invocations = workflow_invocations(
+        tmp_path, f"pytest tests --ci-shard {reference}",
+        env={"SHARD": 1, "SHARD_COUNT": 8}, job_env=job_env, step_env=step_env,
+    )
+    assert [invocation.args for invocation in invocations] == [("tests", "--ci-shard", expected)]
+
+
+@pytest.mark.parametrize("scope", ["step", "job"])
+def test_workflow_matrix_env_expands_hhemt_shards(tmp_path, scope):
+    environment = {"SHARD": "${{ matrix.shard }}", "SHARD_COUNT": "${{ matrix.shard-count }}"}
+    invocations = workflow_invocations(
+        tmp_path,
+        'pytest tests -n auto --dist loadgroup \\\n'
+        '  -m "not slow and not compile_tier and not requires_snakemake_subprocess" \\\n'
+        '  --isolated-nodes exclude \\\n'
+        '  --ci-shard "${SHARD}/${SHARD_COUNT}" \\\n'
+        '  --ci-shard-record ci-shard/nodeids.txt \\\n'
+        '  --junitxml=ci-shard/junit.xml -o junit_family=xunit1 || status=$?',
+        matrix={"os": ["ubuntu-latest"], "python-version": ["3.12"],
+                "shard-count": [8], "shard": list(range(1, 9))},
+        **{f"{scope}_env": environment},
+    )
+    assert [invocation.args for invocation in invocations] == [
+        ("tests", "-n", "auto", "--dist", "loadgroup",
+         "-m", "not slow and not compile_tier and not requires_snakemake_subprocess",
+         "--isolated-nodes", "exclude", "--ci-shard", f"{shard}/8",
+         "--ci-shard-record", "ci-shard/nodeids.txt",
+         "--junitxml=ci-shard/junit.xml", "-o", "junit_family=xunit1")
+        for shard in range(1, 9)
+    ]
+
+
+@pytest.mark.parametrize("matrix,expected", [
+    pytest.param({"shard": [1, 2], "count": [2, 3]},
+                 ["1/2", "1/3", "2/2", "2/3"], id="cartesian"),
+    pytest.param({"include": [{"shard": 1, "count": 2}, {"shard": 2, "count": 2}]},
+                 ["1/2", "2/2"], id="include-only"),
+    pytest.param({"shard": [1, 2], "include": [{"count": 2}, {"shard": 3, "count": 3}]},
+                 ["1/2", "2/2", "3/3"], id="include-merge-and-append"),
+    pytest.param({"shard": [1, 2], "count": [2], "exclude": [{"shard": 2}]},
+                 ["1/2"], id="exclude"),
+    pytest.param({"os": ["linux", "windows"], "shard": [1], "count": [1]},
+                 ["1/1"], id="deduplicate-argument-sets"),
+])
+def test_workflow_matrix_argument_union(tmp_path, matrix, expected):
+    invocations = workflow_invocations(
+        tmp_path, 'pytest --ci-shard "$SHARD/$COUNT"', matrix=matrix,
+        step_env={"SHARD": "${{ matrix.shard }}", "COUNT": "${{ matrix.count }}"},
+    )
+    assert [invocation.args for invocation in invocations] == [
+        ("--ci-shard", value) for value in expected
+    ]
+
+
+@pytest.mark.parametrize("command,environment,matrix", [
+    pytest.param("pytest $UNKNOWN", {}, None, id="unknown-env"),
+    pytest.param("pytest ${UNKNOWN}", {}, None, id="unknown-braced-env"),
+    pytest.param("pytest $(echo tests)", {}, None, id="command-substitution"),
+    pytest.param("pytest `echo tests`", {}, None, id="backtick-substitution"),
+    pytest.param("pytest $TESTS", {"TESTS": "$(echo tests)"}, None, id="env-command"),
+    pytest.param("pytest $TESTS", {"TESTS": "$OTHER"}, None, id="env-recursion"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ github.workspace }}"}, None, id="non-matrix"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.path }}"}, "${{ fromJSON(inputs.matrix) }}",
+                 id="dynamic-matrix"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.missing }}"}, {"path": ["tests"]},
+                 id="unknown-matrix-key"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.path }}"}, {"path": "${{ inputs.paths }}"},
+                 id="dynamic-axis"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.path }}"}, {"path": []},
+                 id="empty-axis"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.path }}"}, {"path": [["tests"]]},
+                 id="non-scalar-axis"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.path }}"},
+                 {"include": [{"path": "tests"}, {"other": "unknown"}]}, id="incomplete-include"),
+    pytest.param("pytest $TESTS", {"TESTS": ["tests"]}, None, id="non-scalar-env"),
+    pytest.param("pytest $TESTS", {"TESTS": "${{ matrix.path }}"}, {"include": "tests"},
+                 id="malformed-include"),
+])
+def test_workflow_env_and_matrix_fail_closed(tmp_path, command, environment, matrix):
+    with pytest.raises(pytest.UsageError, match="workflow source"):
+        workflow_invocations(tmp_path, command, step_env=environment, matrix=matrix)
+
+
+def test_workflow_env_never_falls_back_to_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("TESTS", "tests")
+    with pytest.raises(pytest.UsageError, match="workflow source"):
+        workflow_invocations(tmp_path, "pytest $TESTS")
+
+
+def test_workflow_env_preserves_one_quoted_argument(tmp_path):
+    invocations = workflow_invocations(tmp_path, 'pytest -m "$MARKERS"', step_env={"MARKERS": "fast and not slow"})
+    assert invocations[0].args == ("-m", "fast and not slow")
+
+
+def test_matrix_env_sources_cover_the_union_under_pytester(contract_project):
+    project, commit = contract_project
+    project_config(project, count=6)
+    population(project)
+    (project.path / "ci.yml").write_text(json.dumps({"jobs": {"shard": {
+        "strategy": {"matrix": {"include": [
+            {"node": "test_population.py::test_selected"},
+            {"node": "test_population.py::test_gap"},
+        ]}},
+        "steps": [{"env": {"NODE": "${{ matrix.node }}"}, "run": 'pytest "$NODE"'}],
+    }}}))
+    commit()
+    assert run(project).ret == 0

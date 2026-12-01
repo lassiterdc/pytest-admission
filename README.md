@@ -39,7 +39,7 @@ The existing `pytest-admission record` command remains the sole record writer.
 
 ## Release
 
-Version 0.1.0 is released by pushing tag `v0.1.0` after configuring the
+Version 0.1.1 is released by pushing tag `v0.1.1` after configuring the
 repository's PyPI trusted publisher for `.github/workflows/release.yml` and
 the GitHub `pypi` environment. The workflow builds the wheel and source
 distribution without publishing credentials, checks the tag against package
@@ -168,11 +168,18 @@ field = "tests.nodes"
 Each source reads its pytest arguments from that workflow job's `run` steps.
 Literal `pytest`, `python -m pytest`, and prefixed commands such as `uv run
 pytest` are supported. Workflow/job/step working directories and simple `cd`
-commands are respected. Shell/workflow expressions in pytest arguments fail
-closed; resolve those selections into literal commands. Workflow shell, test
-bodies and launcher scripts are never executed by the check; collection does
-import tests and conftests. Every source is collected in a fresh subprocess
-with its paths, markers, deselections and plugin options intact.
+commands are respected. `$NAME` and `${NAME}` in pytest arguments resolve from
+the same step's `env`, then the job's `env`, then workflow `env` (never the host
+environment). Scalar values remain one argument, including quoted marker
+expressions. An env value may use `${{ matrix.KEY }}` from a finite
+`strategy.matrix`: literal axes, `include` and `exclude` are expanded, and
+distinct argument sets are unioned. This supports step env declarations such
+as `SHARD: ${{ matrix.shard }}` with `--ci-shard "${SHARD}/${SHARD_COUNT}"`.
+Unknown references, dynamic matrices, other workflow expressions and command
+substitutions fail closed. Workflow shell, test bodies and launcher scripts
+are never executed by the check; collection does import tests and conftests.
+Every source is collected in a fresh subprocess with its paths, markers,
+deselections and plugin options intact.
 File-descriptor redirects such as `2>&1`, including before `| tee log`, do not
 become positional pytest arguments.
 Only an unquoted number directly adjacent to `<` or `>` is an fd prefix.
@@ -193,8 +200,10 @@ A capability skip uses `@pytest.mark.skipif(condition, capability="network", rea
 at least one configured logical job must declare that capability.
 
 List formats are `lines` (one ID per nonblank line, `#` comments permitted),
-`toml` (a dotted `field` selecting a string array), or `python` (`field` naming
-one module-level literal tuple/list, read by AST without importing it).
+`toml` (a dotted `field` selecting a string array or projecting a string field
+from an array of tables, e.g. `field = "node.id"` for `[[node]]` entries),
+or `python` (`field` naming one module-level literal tuple/list, read by AST
+without importing it). Missing fields and non-string or empty IDs fail closed.
 Entries must resolve to collected items; pytest parent selectors, including
 unparametrized function IDs, are accepted. Missing positional workflow node
 selectors also fail source collection. All checks use the full population
