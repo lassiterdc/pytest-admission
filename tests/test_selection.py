@@ -46,7 +46,7 @@ def test_gap():
 
 
 def run(project):
-    return project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q")
+    return project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only", "-q")
 
 
 @pytest.mark.parametrize("count,recorded,success", [
@@ -92,7 +92,10 @@ def test_working_record_cannot_authorize_new_gap(contract_project):
 
 @pytest.mark.parametrize("marker,capabilities,success", [
     pytest.param('skip(reason="never")', (), False, id="skip"),
-    pytest.param('skipif(True, reason="never")', (), False, id="true-skipif"),
+    pytest.param('skipif(True, reason="environment")', (), True, id="true-skipif"),
+    pytest.param('skipif(reason="never")', (), False, id="conditionless-skipif"),
+    pytest.param('skipif(condition=True, reason="environment")', (), True, id="keyword-true-skipif"),
+    pytest.param('skipif(capability="gpu", reason="never")', ("gpu",), False, id="conditionless-capability"),
     pytest.param('skipif(True, capability="gpu", reason="gpu")', (), False, id="no-provider"),
     pytest.param('skipif(True, capability="gpu", reason="gpu")', ("gpu",), True, id="provider"),
     pytest.param('skipif(False, reason="available")', (), True, id="conditional"),
@@ -178,7 +181,7 @@ import pytest
 @pytest.mark.skipif(condition={condition}, reason="conditional availability")
 def test_available(): pass
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     result.assert_outcomes(passed=1)
     assert result.ret == 0
 
@@ -338,3 +341,63 @@ def test_matrix_env_sources_cover_the_union_under_pytester(contract_project):
 def test_workflow_literal_dollar_references_fail_closed(tmp_path, argument):
     with pytest.raises(pytest.UsageError, match="workflow source"):
         workflow_invocations(tmp_path, f"pytest {argument}", step_env={"X": "tests"})
+
+
+@pytest.mark.parametrize("cpus,limit", [(1, 1), (2, 2), (None, 1)], ids=["serial", "parallel", "unknown-cpus"])
+def test_source_invocations_deduplicate_and_obey_cpu_cap(tmp_path, monkeypatch, cpus, limit):
+    from collections import Counter
+    from threading import Event, Lock
+    from types import SimpleNamespace
+
+    from pytest_admission import selection
+    from pytest_admission.workflow_args import Invocation
+
+    invocations = (
+        Invocation(("tests",), "one"),
+        Invocation(("tests",), "one"),
+        Invocation(("tests",), "./one"),
+        Invocation(("tests",), "two"),
+        Invocation(("other",), "one"),
+    )
+    admission = SimpleNamespace(
+        jobs=[SimpleNamespace(sources=["first", "second"])], launchers=(),
+    )
+    monkeypatch.setattr(selection, "source_invocations", lambda *args: invocations)
+    monkeypatch.setattr(selection.os, "cpu_count", lambda: cpus)
+    started = Event()
+    release = Event()
+    lock = Lock()
+    calls = []
+    active = 0
+    peak = 0
+
+    def run(command, *, cwd, **kwargs):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            calls.append((cwd.resolve(), tuple(command[3:command.index("--collect-only")])))
+            if active == limit:
+                started.set()
+        assert release.wait(10), "collection results were not joined"
+        with lock:
+            active -= 1
+        return SimpleNamespace(returncode=0, stdout=selection.SOURCE_PREFIX + json.dumps([
+            f"{cwd.resolve().name}::{command[3]}",
+        ]), stderr="")
+
+    monkeypatch.setattr(selection.subprocess, "run", run)
+    collections = selection.SourceCollections(tmp_path, admission)
+    try:
+        assert started.wait(10), "collections did not start before joining"
+        release.set()
+        assert collections.selected() == {"one::tests", "two::tests", "one::other"}
+    finally:
+        release.set()
+        collections.close()
+    assert Counter(calls) == Counter({
+        ((tmp_path / "one").resolve(), ("tests",)): 1,
+        ((tmp_path / "two").resolve(), ("tests",)): 1,
+        ((tmp_path / "one").resolve(), ("other",)): 1,
+    })
+    assert peak == limit

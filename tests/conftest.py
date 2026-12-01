@@ -13,6 +13,16 @@ def admission_project(pytester, monkeypatch):
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
     monkeypatch.delenv("ADMISSION_TEST_VENUE", raising=False)
+    # Explicit command-session mode for legacy arm tests that also exercise
+    # runtime refusal. Ordinary-session probes deliberately omit this plugin.
+    pytester.makepyfile(admission_checks='''
+import pytest
+from pytest_admission.plugin import CHECK_MODE
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    config.stash[CHECK_MODE] = True
+''')
     pytester.makepyfile(
         launch_site='''
 from pathlib import Path

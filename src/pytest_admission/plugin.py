@@ -10,12 +10,13 @@ import pytest
 from pytest_admission.config import AdmissionConfig, read_config
 from pytest_admission.refusal import install_refusals
 from pytest_admission.walk import ReachWalk
-from pytest_admission.contract import check_contracts
-from pytest_admission.selection import SOURCE_PREFIX, check_selection
+from pytest_admission.contract import RECORD_MODE, check_contracts
+from pytest_admission.selection import SOURCE_PREFIX, check_selection, start_sources
 
 
 ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
 CHECK_FAILURES = pytest.StashKey[list[tuple[str, str]]]()
+CHECK_MODE = pytest.StashKey[bool]()
 
 
 def _check(config, arm, callback, *args):
@@ -39,19 +40,25 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-@pytest.hookimpl(tryfirst=True)
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     admission = read_config(config.rootpath)
     config.stash[ADMISSION_CONFIG] = admission
     install_refusals(config, admission)
     config.addinivalue_line("markers", "contract(name): registered test contract")
+    if not config.getoption("admission_source") and (
+        config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False)
+    ):
+        _check(config, "selection", start_sources, config, admission)
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    admission = config.stash[ADMISSION_CONFIG]
-    if config.getoption("admission_source"):
+    if config.getoption("admission_source") or not (
+        config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False)
+    ):
         return
+    admission = config.stash[ADMISSION_CONFIG]
     _check(config, "selection", check_selection, config, items, admission)
     walk = ReachWalk(
         tuple((config.rootpath / path).resolve() for path in admission.project_roots),

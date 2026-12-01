@@ -1,5 +1,7 @@
 """Declared lists resolve against collection without executing Python data."""
 
+import sys
+
 import pytest
 
 from pytest_admission.config import HandKeptList
@@ -27,10 +29,16 @@ path = "{filename}"
 format = "{format}"
 {field_line}
 ''')
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only", "-q")
     assert result.ret == (pytest.ExitCode.USAGE_ERROR if missing else 0)
     if missing:
         result.stderr.fnmatch_lines(["*entry names no item: test_items.py::test_missing*"])
+        command = project.run(sys.executable, "-m", "pytest_admission.cli", "check")
+        assert command.ret == 1
+        assert (
+            f"[selection] hand-kept list {filename} entry names no item: test_items.py::test_missing"
+            in command.stdout.str().splitlines()
+        )
 
 
 @pytest.mark.parametrize("text", [
@@ -64,7 +72,7 @@ def test_known(value): pass
 path = "nodes.txt"
 format = "lines"
 ''')
-    assert project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q").ret == 0
+    assert project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only", "-q").ret == 0
 
 
 @pytest.mark.parametrize("config,key", [

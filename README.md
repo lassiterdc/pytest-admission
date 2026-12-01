@@ -29,13 +29,19 @@ python -m pytest_admission.cli check --base <review-base>
 ```
 
 The command collects the full project once, never running test bodies or
-fixtures. Configured workflow sources still have their own collection-only
-subprocesses. It ignores pytest `addopts` and `PYTEST_ADDOPTS` so they cannot
+fixtures. Configured workflow sources have collection-only subprocesses,
+started when the command's session configures so they overlap its collection.
+It ignores pytest `addopts` and `PYTEST_ADDOPTS` so they cannot
 narrow the population. Each failing check prints one line prefixed with its
 arm (`selection`, `contract`, or `simulation`); collection/configuration errors
 also fail closed. Exit status is 0 on a clean collection and 1 on failure.
 `--base` defaults to `HEAD`; `--root <directory>` selects another project.
 The existing `pytest-admission record` command remains the sole record writer.
+
+Ordinary pytest sessions (including source collections and xdist workers)
+install the runtime sink refusal only: no reach walk, admission checks,
+reach artifacts or source-collection subprocesses. Admission checks belong
+to the command's collection; the record writer retains its own collection.
 
 ## Release
 
@@ -96,18 +102,21 @@ lists admitted simulation-bearing node IDs; shell-style patterns are accepted,
 including for parametrized IDs. The default list is empty. Being listed does
 not relax runtime refusal: only the venue token does that.
 
-Collection walks test bodies and every fixture in each item's closure, following
+The admission command's collection walks test bodies and every fixture in each item's closure, following
 statically resolved Python calls inside those roots. Reaching a declared sink,
 or an ambiguous call beneath a declared sink module, places a test in the
 `simulation-bearing` tier; otherwise it is `fast`. Unlisted simulation-bearing
 tests fail collection admission. Dynamic string-based `getattr` calls are not
 resolved: they can remain fast and still be refused at runtime.
 
-Every session writes `.pytest_cache/admission/<session-id>.json`, keyed by node
+Each admission collection writes `.pytest_cache/admission/<session-id>.json`, keyed by node
 ID, with `tier`, `sinks`, `routes` (call chains), and `unresolved_calls`. The
 artifact is written even when admission fails. Tier is also exposed as the
 `admission_tier` item user property. The walk does not execute user calls and is
 not a proof of absence of simulation; runtime refusal remains independent.
+Each function's analysis and each module file's top-level imports are cached
+for that collection. Every item's depth-first traversal replays those analyses
+with its own visited set, preserving route order and unresolved-call counts.
 
 ## Contract admission
 
@@ -125,7 +134,7 @@ empty registry. Mark each covered test with `@pytest.mark.contract("name")`.
 Unknown names, multiple markers on one item, malformed markers, and registered
 names with no collected item fail admission.
 
-Run the whole collection with `pytest --base <revision>`. Git's committed
+Run the whole collection with `pytest-admission check --base <revision>`. Git's committed
 `<revision>...HEAD` diff defines added or edited tests; their function spans
 include decorators. Unmarked changed definitions fail. `--base` defaults to
 `HEAD` for an unchanged-tree run; pass the review base to check a change.
@@ -180,8 +189,12 @@ instead of being expanded; ordinary double-quoted references remain supported.
 Unknown references, dynamic matrices, other workflow expressions and command
 substitutions fail closed. Workflow shell, test bodies and launcher scripts
 are never executed by the check; collection does import tests and conftests.
-Every source is collected in a fresh subprocess with its paths, markers,
-deselections and plugin options intact.
+Distinct invocations are collected in fresh subprocesses with their paths,
+markers, deselections and plugin options intact. An invocation is its resolved
+working directory together with its resolved arguments: identical invocations
+share one subprocess across sources and jobs, but equal arguments in different
+directories do not. At most `os.cpu_count()` collections run at once (one when
+the CPU count is unavailable), and the item hook joins their results.
 File-descriptor redirects such as `2>&1`, including before `| tee log`, do not
 become positional pytest arguments.
 Only an unquoted number directly adjacent to `<` or `>` is an fd prefix.
@@ -195,9 +208,9 @@ only gaps already in the **HEAD-committed** admission record's JSON `gaps`;
 six jobs permits no gaps. A second source is not another job. The check does
 not rewrite the record, and jobs require the configured registry/record pair.
 
-An unconditional `skip` or literal-true `skipif` fails collection.
-Conditions may be positional or supplied as `condition=`; false boolean and
-string-expression conditions are not classified as unconditional skips.
+A `skip` mark or a `skipif` with no condition fails admission.
+Conditions may be positional or supplied as `condition=`; a supplied condition
+is conditional even when it evaluates to `True` in the collecting environment.
 A capability skip uses `@pytest.mark.skipif(condition, capability="network", reason="...")`;
 at least one configured logical job must declare that capability.
 

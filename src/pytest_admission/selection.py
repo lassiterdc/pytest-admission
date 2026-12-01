@@ -1,7 +1,9 @@
 """Selection coverage over logical jobs, with committed stage-one gaps."""
 
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import entry_points
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +17,41 @@ from pytest_admission.workflow_args import source_invocations
 
 
 SOURCE_PREFIX = "PYTEST_ADMISSION_SOURCE="
+SOURCE_COLLECTIONS = pytest.StashKey["SourceCollections"]()
+
+
+class SourceCollections:
+    """One future per resolved invocation, bounded for the session lifetime."""
+
+    def __init__(self, root, admission):
+        invocations = {}
+        for job in admission.jobs:
+            for source in job.sources:
+                for invocation in source_invocations(root, source, admission.launchers):
+                    key = ((root / invocation.directory).resolve(), invocation.args)
+                    invocations.setdefault(key, invocation)
+        self.executor = ThreadPoolExecutor(max_workers=os.cpu_count() or 1)
+        self.futures = [
+            self.executor.submit(collect_source, root, invocation)
+            for invocation in invocations.values()
+        ]
+
+    def selected(self):
+        selected = set()
+        for future in self.futures:
+            selected.update(future.result())
+        return selected
+
+    def close(self):
+        # Also join when collection/configuration fails before the item hook.
+        self.executor.shutdown(wait=True, cancel_futures=True)
+
+
+def start_sources(config, admission):
+    if admission.jobs:
+        collections = SourceCollections(config.rootpath, admission)
+        config.stash[SOURCE_COLLECTIONS] = collections
+        config.add_cleanup(collections.close)
 
 
 def collect_source(root: Path, invocation) -> set[str]:
@@ -59,19 +96,19 @@ def check_selection(config: pytest.Config, items: list[pytest.Item], admission) 
                 if capability is not None:
                     if not isinstance(capability, str) or capability not in capabilities:
                         errors.append(f"capability skip has no configured provider ({capability!r}): {item.nodeid}")
-                elif not conditions or any(condition is True for condition in conditions):
+                if not conditions:
                     errors.append(f"unconditional skip: {item.nodeid}")
     for declaration in admission.hand_kept_lists:
         errors.extend(f"hand-kept list {declaration.path} entry names no item: {entry}"
                       for entry in missing_entries(read_list(root, declaration), nodeids))
     if admission.jobs:
-        selected = set()
-        for job in admission.jobs:
-            job_nodes = set()
-            for source in job.sources:
-                for invocation in source_invocations(root, source, admission.launchers):
-                    job_nodes.update(collect_source(root, invocation))
-            selected.update(job_nodes)
+        collections = config.stash.get(SOURCE_COLLECTIONS, None)
+        # A configure-time argument error was already reported by the command.
+        if collections is None:
+            if errors:
+                raise pytest.UsageError("pytest-admission: selection admission:\n" + "\n".join(errors))
+            return
+        selected = collections.selected()
         gaps = nodeids - selected
         stage = 2 if len(admission.jobs) == 6 else 1
         refused = gaps if stage == 2 else gaps - committed_gaps(root, admission.record)

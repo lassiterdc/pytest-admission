@@ -55,6 +55,18 @@ def test_record_cannot_raise_count(contract_project):
     assert path.read_bytes() == before
 
 
+def test_check_collection_does_not_write_record(contract_project):
+    project, commit = contract_project
+    project.makepyfile(test_case="def test_old(): pass")
+    path = project.path / "admission_record.json"
+    path.write_text('{"unmarked_tests": 2, "gaps": []}\n')
+    before = path.read_bytes()
+    commit()
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "--collect-only")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert path.read_bytes() == before
+
+
 def test_ordinary_collection_does_not_write_record(contract_project):
     project, commit = contract_project
     project.makepyfile(test_case="def test_old(): pass")
@@ -63,7 +75,7 @@ def test_ordinary_collection_does_not_write_record(contract_project):
     before = path.read_bytes()
     commit()
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only")
-    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert result.ret == 0
     assert path.read_bytes() == before
 
 
