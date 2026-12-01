@@ -104,6 +104,9 @@ def test_refusals_restore_originals_at_config_cleanup(monkeypatch):
 
     install_refusals(Config(), AdmissionConfig(sinks=("admission_cleanup_sink:launch",)))
     try:
+        assert module.launch.__module__ == original.__module__
+        assert module.launch.__qualname__ == original.__qualname__
+        assert module.launch.__wrapped__ is original
         with pytest.raises(pytest.fail.Exception, match="admission_cleanup_sink:launch"):
             module.launch()
     finally:

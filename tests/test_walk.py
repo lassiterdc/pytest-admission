@@ -1,6 +1,7 @@
 """AC-1.2: fixture reach and staged static/runtime disagreement."""
 
 import json
+import sys
 
 import pytest
 
@@ -233,3 +234,100 @@ def second():
         assert record["routes"][0][-2:] == ["cached_walk_case:shared", "math:launch"]
     assert records[0]["routes"][0][0] == "cached_walk_case:first"
     assert records[1]["routes"][0][0] == "cached_walk_case:second"
+
+
+@pytest.mark.parametrize("callee", ["launch", "helper"], ids=["imported-sink", "same-module-helper"])
+def test_armed_sink_identity_survives_collection(admission_project, callee):
+    """A helper's global sink must remain recognisable while refusal is armed."""
+    project = admission_project
+    configure(project)
+    with (project.path / "launch_site.py").open("a") as stream:
+        stream.write("\ndef helper():\n    launch()\n")
+    project.makepyfile(f'''
+from launch_site import {callee} as sink
+
+def test_first():
+    sink()
+
+def test_later():
+    sink()
+''')
+    result = project.run(
+        sys.executable, "-m", "pytest_admission.cli", "check", "--root", str(project.path),
+    )
+    assert result.ret == 1
+    result.stdout.fnmatch_lines([
+        "*[simulation]*test_first*",
+        "*[simulation]*test_later*",
+    ])
+    records = artifact(project)
+    assert len(records) == 2
+    for record in records.values():
+        assert record["tier"] == "simulation-bearing"
+        assert record["sinks"] == ["launch_site:launch"]
+        assert record["routes"][0][-1] == "launch_site:launch"
+    assert not (project.path / "launched.txt").exists()
+
+
+@pytest.mark.parametrize("kind", ["argument", "autouse", "usefixtures", "parametrize"])
+def test_cached_and_uncached_walk_match_every_item(admission_project, kind):
+    project = admission_project
+    configure(project, listed=True)
+    project.makepyfile(helper='''
+from launch_site import launch
+
+def recursive():
+    recursive()
+    missing()
+    launch()
+''')
+    decorator = '@pytest.mark.usefixtures("simulation")' if kind == "usefixtures" else ""
+    if kind == "parametrize":
+        decorator = '@pytest.mark.parametrize("simulation", [1, 2], indirect=True)'
+    argument = "simulation" if kind in ("argument", "parametrize") else ""
+    project.makepyfile(f'''
+import pytest
+from helper import recursive
+
+@pytest.fixture(autouse={kind == "autouse"})
+def simulation():
+    recursive()
+
+def test_first():
+    recursive()
+
+{decorator}
+def test_later({argument}):
+    pass
+''')
+    project.makepyfile(parity_probe='''
+from pathlib import Path
+import pytest
+from pytest_admission.walk import ReachWalk
+
+class NoCache(dict):
+    def __contains__(self, key):
+        return False
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config, items):
+    roots = (Path(config.rootpath).resolve(),)
+    sinks = ("launch_site:launch",)
+    reference = ReachWalk(roots, sinks)
+    reference.analysis = NoCache()
+    reference.module_imports = NoCache()
+    expected = {item.nodeid: reference.item(item).as_dict() for item in items}
+    for order in (items, list(reversed(items))):
+        cached = ReachWalk(roots, sinks)
+        for item in order:
+            assert cached.item(item).as_dict() == expected[item.nodeid], item.nodeid
+    print(f"parity checked {len(items)} items in both orders")
+    return (yield)
+''')
+    result = project.runpytest_subprocess(
+        "-p", "pytest_admission.plugin", "-p", "admission_checks",
+        "-p", "parity_probe", "--collect-only", "-q", "-s",
+    )
+    assert result.ret == 0
+    count = 3 if kind == "parametrize" else 2
+    result.stdout.fnmatch_lines([f"*parity checked {count} items in both orders*"])
