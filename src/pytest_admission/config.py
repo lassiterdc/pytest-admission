@@ -15,6 +15,26 @@ class Relax:
 
 
 @dataclass(frozen=True)
+class Source:
+    workflow: str
+    job: str
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    sources: tuple[Source, ...]
+    capabilities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class HandKeptList:
+    path: str
+    format: str
+    field: str | None = None
+
+
+@dataclass(frozen=True)
 class AdmissionConfig:
     sinks: tuple[str, ...] = ()
     relax: Relax | None = None
@@ -22,6 +42,9 @@ class AdmissionConfig:
     simulation_list: tuple[str, ...] = ()
     registry: str | None = None
     record: str | None = None
+    jobs: tuple[Job, ...] = ()
+    launchers: tuple[str, ...] = ()
+    hand_kept_lists: tuple[HandKeptList, ...] = ()
 
 
 def _invalid(key: str, reason: str) -> pytest.UsageError:
@@ -59,7 +82,8 @@ def read_config(root: Path) -> AdmissionConfig:
     table = tool.get("pytest-admission", {})
     if not isinstance(table, dict):
         raise _invalid("pytest-admission", "expected a table")
-    _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record"})
+    _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record",
+                          "jobs", "launchers", "hand_kept_lists"})
     sinks = _strings(table.get("sinks", []), "sinks")
     for sink in sinks:
         module, separator, attribute = sink.partition(":")
@@ -98,7 +122,64 @@ def read_config(root: Path) -> AdmissionConfig:
         paths[key] = value
     if (paths["registry"] is None) != (paths["record"] is None):
         raise _invalid("registry/record", "must be configured together")
+    jobs, launchers, lists = _selection_config(table, root)
     return AdmissionConfig(
         sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
         registry=paths["registry"], record=paths["record"],
+        jobs=jobs, launchers=launchers, hand_kept_lists=lists,
     )
+
+
+def _selection_config(table: dict, root: Path):
+    def path(value, key):
+        if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+            raise _invalid(key, "expected a non-empty project-relative path")
+        if not (root / value).resolve().is_relative_to(root.resolve()):
+            raise _invalid(key, "path must remain inside the project")
+        return value
+
+    def tables(key):
+        value = table.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+            raise _invalid(key, "expected an array of tables")
+        return value
+
+    jobs = []
+    for row in tables("jobs"):
+        _unknown_keys(row, {"name", "sources", "capabilities"}, "jobs.")
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip() or name in {job.name for job in jobs}:
+            raise _invalid("jobs.name", "expected a unique non-empty string")
+        sources = row.get("sources")
+        if not isinstance(sources, list) or not sources:
+            raise _invalid("jobs.sources", "expected a non-empty array of tables")
+        parsed = []
+        for source in sources:
+            if not isinstance(source, dict):
+                raise _invalid("jobs.sources", "expected a table")
+            _unknown_keys(source, {"workflow", "job"}, "jobs.sources.")
+            workflow = path(source.get("workflow"), "jobs.sources.workflow")
+            job = source.get("job")
+            if not isinstance(job, str) or not job.strip():
+                raise _invalid("jobs.sources.job", "expected a non-empty string")
+            parsed.append(Source(workflow, job))
+        jobs.append(Job(name, tuple(parsed), _strings(row.get("capabilities", []), "jobs.capabilities")))
+    if len(jobs) > 6:
+        raise _invalid("jobs", "expected at most six logical jobs")
+    launchers = _strings(table.get("launchers", []), "launchers")
+    for launcher in launchers:
+        path(launcher, "launchers")
+    lists = []
+    for row in tables("hand_kept_lists"):
+        _unknown_keys(row, {"path", "format", "field"}, "hand_kept_lists.")
+        file = path(row.get("path"), "hand_kept_lists.path")
+        format = row.get("format")
+        if format not in ("lines", "toml", "python"):
+            raise _invalid("hand_kept_lists.format", "expected lines, toml or python")
+        field = row.get("field")
+        if format != "lines" and (not isinstance(field, str) or not field.strip()):
+            raise _invalid("hand_kept_lists.field", "expected a non-empty field name")
+        if format == "lines" and field is not None:
+            raise _invalid("hand_kept_lists.field", "lines format has no field")
+        lists.append(HandKeptList(file, format, field))
+    return tuple(jobs), launchers, tuple(lists)

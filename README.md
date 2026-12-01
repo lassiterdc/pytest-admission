@@ -53,7 +53,8 @@ The plugin is a test guard, not a sandbox: it does not intercept aliases that
 were already copied before configuration or launches outside declared sinks.
 
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
-`sinks`, `relax`, `project_roots`, `simulation_list`, `registry`, and `record`;
+`sinks`, `relax`, `project_roots`, `simulation_list`, `registry`, `record`,
+`jobs`, `launchers`, and `hand_kept_lists`;
 `relax` accepts only `env` and `values`. Unknown keys,
 malformed tables, malformed callable names, non-string or duplicate array
 entries, missing relaxation fields, and unresolvable/non-callable sinks fail
@@ -121,3 +122,47 @@ It refuses an increase and leaves the file untouched on collection or
 admission errors. JSON `gaps` (the selection-coverage record) is preserved.
 Ordinary pytest sessions never rewrite the admission record. Commit the
 record together with the tests that lower it.
+
+## Selection coverage
+
+Declare up to six logical jobs, each with one or more workflow sources:
+
+```toml
+[[tool.pytest-admission.jobs]]
+name = "fast"
+capabilities = ["network"]
+sources = [{ workflow = ".github/workflows/tests.yml", job = "unit" }]
+
+[[tool.pytest-admission.hand_kept_lists]]
+path = "tests/allowlist.toml"
+format = "toml"
+field = "tests.nodes"
+```
+
+Each source reads its pytest arguments from that workflow job's `run` steps.
+Literal `pytest`, `python -m pytest`, and prefixed commands such as `uv run
+pytest` are supported. Workflow/job/step working directories and simple `cd`
+commands are respected. Shell/workflow expressions in pytest arguments fail
+closed; resolve those selections into literal commands. Workflow shell, test
+bodies and launcher scripts are never executed by the check; collection does
+import tests and conftests. Every source is collected in a fresh subprocess
+with its paths, markers, deselections and plugin options intact.
+
+Set `launchers = ["scripts/collect_launcher.py"]` in the main admission table
+for a command whose pytest arguments follow `--`. Sources within one logical
+job are unioned, then all logical jobs are unioned. Fewer than six jobs permits
+only gaps already in the **HEAD-committed** admission record's JSON `gaps`;
+six jobs permits no gaps. A second source is not another job. The check does
+not rewrite the record, and jobs require the configured registry/record pair.
+
+An unconditional `skip` or literal-true `skipif` fails collection. A capability
+skip uses `@pytest.mark.skipif(condition, capability="network", reason="...")`;
+at least one configured logical job must declare that capability.
+
+List formats are `lines` (one ID per nonblank line, `#` comments permitted),
+`toml` (a dotted `field` selecting a string array), or `python` (`field` naming
+one module-level literal tuple/list, read by AST without importing it).
+Entries must resolve to collected items; pytest parent selectors, including
+unparametrized function IDs, are accepted. Missing positional workflow node
+selectors also fail source collection. All checks use the full population
+passed to admission, so invoke admission without `-k`, `-m`, or path narrowing.
