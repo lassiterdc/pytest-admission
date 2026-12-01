@@ -1,5 +1,6 @@
 """pytest entry point for project-configured admission."""
 
+from argparse import SUPPRESS
 from fnmatch import fnmatchcase
 import json
 from uuid import uuid4
@@ -10,6 +11,7 @@ from pytest_admission.config import AdmissionConfig, read_config
 from pytest_admission.refusal import install_refusals
 from pytest_admission.walk import ReachWalk
 from pytest_admission.contract import check_contracts
+from pytest_admission.selection import SOURCE_PREFIX, check_selection
 
 
 ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
@@ -19,6 +21,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.getgroup("admission").addoption(
         "--base", dest="admission_base", default="HEAD",
         help="Git revision whose merge-base with HEAD defines changed tests.",
+    )
+    parser.getgroup("admission").addoption(
+        "--admission-source", action="store_true", help=SUPPRESS,
     )
 
 
@@ -33,6 +38,9 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     admission = config.stash[ADMISSION_CONFIG]
+    if config.getoption("admission_source"):
+        return
+    check_selection(config, items, admission)
     walk = ReachWalk(
         tuple((config.rootpath / path).resolve() for path in admission.project_roots),
         admission.sinks,
@@ -61,3 +69,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             + "\n".join(refused)
             + f"\nreach artifact: {artifact}"
         )
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    if session.config.getoption("admission_source"):
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        reporter.write_line(SOURCE_PREFIX + json.dumps([item.nodeid for item in session.items]))

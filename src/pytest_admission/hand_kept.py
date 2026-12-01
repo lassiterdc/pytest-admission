@@ -1,0 +1,46 @@
+"""Read declared node lists without importing or executing Python files."""
+
+import ast
+from pathlib import Path
+import tomllib
+
+import pytest
+
+from pytest_admission.config import HandKeptList
+
+
+def read_list(root: Path, declaration: HandKeptList) -> tuple[str, ...]:
+    path = root / declaration.path
+    try:
+        text = path.read_text(encoding="utf-8")
+        if declaration.format == "lines":
+            value = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        elif declaration.format == "toml":
+            value = tomllib.loads(text)
+            for key in declaration.field.split("."):
+                value = value[key]
+        else:
+            tree = ast.parse(text, filename=str(path))
+            assignments = []
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    if any(isinstance(target, ast.Name) and target.id == declaration.field for target in node.targets):
+                        assignments.append(node.value)
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == declaration.field:
+                    assignments.append(node.value)
+            if len(assignments) != 1 or not isinstance(assignments[0], (ast.List, ast.Tuple)):
+                raise ValueError("field must be one module-level literal tuple or list")
+            value = ast.literal_eval(assignments[0])
+        if not isinstance(value, (list, tuple)) or not all(isinstance(entry, str) and entry.strip() for entry in value):
+            raise ValueError("expected an array of non-empty node IDs")
+        return tuple(value)
+    except (OSError, UnicodeError, ValueError, SyntaxError, KeyError, TypeError) as exc:
+        raise pytest.UsageError(f"pytest-admission: hand-kept list {path}: {exc}") from exc
+
+
+def missing_entries(entries, nodeids: set[str]) -> list[str]:
+    """An exact node or a pytest parent selector must resolve to an item."""
+    return [entry for entry in entries if not any(
+        node == entry or node.startswith(entry + "::") or node.startswith(entry + "[")
+        for node in nodeids
+    )]
