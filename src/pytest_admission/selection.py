@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from pytest_admission.contract import git
+from pytest_admission.contract import RECORD_MODE, git
 from pytest_admission.hand_kept import missing_entries, read_list
 from pytest_admission.record import parse_record
 from pytest_admission.workflow_args import source_invocations
@@ -18,6 +18,7 @@ from pytest_admission.workflow_args import source_invocations
 
 SOURCE_PREFIX = "PYTEST_ADMISSION_SOURCE="
 SOURCE_COLLECTIONS = pytest.StashKey["SourceCollections"]()
+SELECTION_GAPS = pytest.StashKey[set[str]]()
 
 
 class SourceCollections:
@@ -78,7 +79,13 @@ def committed_gaps(root: Path, record: str | None) -> set[str]:
         raise pytest.UsageError("pytest-admission: jobs require an admission record")
     top = Path(git(root, "rev-parse", "--show-toplevel").strip())
     relative = (root / record).resolve().relative_to(top).as_posix()
-    return set(parse_record(git(top, "show", f"HEAD:{relative}"), relative).get("gaps", []))
+    try:
+        text = git(top, "show", f"HEAD:{relative}")
+    except pytest.UsageError as exc:
+        raise pytest.UsageError(
+            "pytest-admission: no committed admission record; run pytest-admission record and commit it"
+        ) from exc
+    return set(parse_record(text, relative).get("gaps", []))
 
 
 def check_selection(config: pytest.Config, items: list[pytest.Item], admission) -> None:
@@ -110,8 +117,11 @@ def check_selection(config: pytest.Config, items: list[pytest.Item], admission) 
             return
         selected = collections.selected()
         gaps = nodeids - selected
-        stage = 2 if len(admission.jobs) == 6 else 1
-        refused = gaps if stage == 2 else gaps - committed_gaps(root, admission.record)
-        errors.extend(f"selection stage {stage}: no configured source selects {node}" for node in sorted(refused))
+        config.stash[SELECTION_GAPS] = gaps
+        if not config.stash.get(RECORD_MODE, False):
+            stage = 2 if len(admission.jobs) == 6 else 1
+            previous = committed_gaps(root, admission.record)
+            refused = gaps if stage == 2 else gaps - previous
+            errors.extend(f"selection stage {stage}: no configured source selects {node}" for node in sorted(refused))
     if errors:
         raise pytest.UsageError("pytest-admission: selection admission:\n" + "\n".join(errors))

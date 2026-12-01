@@ -3,6 +3,8 @@
 from argparse import SUPPRESS
 from fnmatch import fnmatchcase
 import json
+from pathlib import Path
+import subprocess
 from uuid import uuid4
 
 import pytest
@@ -10,13 +12,18 @@ import pytest
 from pytest_admission.config import AdmissionConfig, read_config
 from pytest_admission.refusal import install_refusals
 from pytest_admission.walk import ReachWalk
-from pytest_admission.contract import RECORD_MODE, check_contracts
+from pytest_admission.contract import RECORD_MODE, check_contracts, git
+from pytest_admission.hand_kept import read_list
+from pytest_admission.record import parse_record, read_record
 from pytest_admission.selection import SOURCE_PREFIX, check_selection, start_sources
 
 
 ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
 CHECK_FAILURES = pytest.StashKey[list[tuple[str, str]]]()
 CHECK_MODE = pytest.StashKey[bool]()
+SEED_MODE = pytest.StashKey[bool]()
+REACH_RECORDS = pytest.StashKey[dict]()
+SIMULATION_ENTRIES = pytest.StashKey[list[str]]()
 
 
 def _check(config, arm, callback, *args):
@@ -52,14 +59,55 @@ def pytest_configure(config: pytest.Config) -> None:
         _check(config, "selection", start_sources, config, admission)
 
 
+def simulation_entries(config, items, admission):
+    entries = []
+    nodeids = {item.nodeid for item in items}
+    errors = []
+    for declaration in admission.simulation_lists:
+        listed = read_list(config.rootpath, declaration)
+        entries.extend(listed)
+        errors.extend(
+            f"simulation list {declaration.path} entry names no item: {entry}"
+            for entry in listed if entry not in nodeids
+        )
+    config.stash[SIMULATION_ENTRIES] = entries
+    if admission.record is not None and not config.stash.get(RECORD_MODE, False):
+        path = config.rootpath / admission.record
+        recorded = read_record(path).get("simulation_listed", 0)
+        if len(entries) != recorded:
+            errors.append(
+                f"simulation_listed count {len(entries)} differs from admission record {recorded}; "
+                "lower it with pytest-admission record"
+            )
+        top = Path(git(config.rootpath, "rev-parse", "--show-toplevel").strip())
+        relative = path.resolve().relative_to(top).as_posix()
+        base = config.getoption("admission_base")
+        ancestor = git(config.rootpath, "merge-base", base, "HEAD").strip()
+        exists = subprocess.run(
+            ["git", "-C", str(top), "cat-file", "-e", f"{ancestor}:{relative}"], capture_output=True
+        )
+        if exists.returncode == 0:
+            previous = parse_record(git(top, "show", f"{ancestor}:{relative}"), relative)
+            if "simulation_listed" in previous and recorded > previous["simulation_listed"]:
+                errors.append(
+                    f"simulation_listed admission record may only fall: {previous['simulation_listed']} -> {recorded}"
+                )
+    if errors:
+        raise pytest.UsageError("pytest-admission: simulation admission:\n" + "\n".join(errors))
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    seed = config.stash.get(SEED_MODE, False)
     if config.getoption("admission_source") or not (
-        config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False)
+        config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False) or seed
     ):
         return
     admission = config.stash[ADMISSION_CONFIG]
-    _check(config, "selection", check_selection, config, items, admission)
+    if not seed:
+        _check(config, "selection", check_selection, config, items, admission)
+        _check(config, "simulation", simulation_entries, config, items, admission)
+    admitted = set(config.stash.get(SIMULATION_ENTRIES, []))
     walk = ReachWalk(
         tuple((config.rootpath / path).resolve() for path in admission.project_roots),
         admission.sinks,
@@ -72,7 +120,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         reach = walk.item(item)
         records[item.nodeid] = reach.as_dict()
         item.user_properties.append(("admission_tier", reach.tier))
-        if reach.tier == "simulation-bearing" and not any(
+        if not seed and reach.tier == "simulation-bearing" and item.nodeid not in admitted and not any(
             fnmatchcase(item.nodeid, pattern) for pattern in admission.simulation_list
         ):
             refused.append(item.nodeid)
@@ -80,7 +128,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     directory.mkdir(parents=True, exist_ok=True)
     artifact = directory / f"{uuid4().hex}.json"
     artifact.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
-    if admission.registry is not None:
+    config.stash[REACH_RECORDS] = records
+    if not seed and admission.registry is not None:
         _check(config, "contract", check_contracts, config, items, admission)
     if refused:
         error = (

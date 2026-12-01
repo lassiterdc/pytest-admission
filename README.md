@@ -45,7 +45,7 @@ to the command's collection; the record writer retains its own collection.
 
 ## Release
 
-Version 0.1.1 is released by pushing tag `v0.1.1` after configuring the
+Version 0.2.0 is released by pushing tag `v0.2.0` after configuring the
 repository's PyPI trusted publisher for `.github/workflows/release.yml` and
 the GitHub `pypi` environment. The workflow builds the wheel and source
 distribution without publishing credentials, checks the tag against package
@@ -86,7 +86,7 @@ were already copied before configuration or launches outside declared sinks.
 
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
 `sinks`, `relax`, `project_roots`, `simulation_list`, `registry`, `record`,
-`jobs`, `launchers`, and `hand_kept_lists`;
+`simulation_lists`, `jobs`, `launchers`, and `hand_kept_lists`;
 `relax` accepts only `env` and `values`. Unknown keys,
 malformed tables, malformed callable names, non-string or duplicate array
 entries, missing relaxation fields, and unresolvable/non-callable sinks fail
@@ -152,9 +152,12 @@ python -m pytest_admission.record record --root .
 ```
 
 This command is the only record writer. It collects without running test
-bodies or fixtures, initializes a missing record, or lowers an existing count.
-It refuses an increase and leaves the file untouched on collection or
-admission errors. JSON `gaps` (the selection-coverage record) is preserved.
+bodies or fixtures, initializes a missing record, or lowers the existing
+`unmarked_tests` and `simulation_listed` counts. With configured jobs it computes
+`gaps` from the same source collections as the check, without needing a committed
+record. Later runs refuse added gaps and drop closed ones; without jobs, existing
+gaps are preserved. An increased count, added gap, collection error or admission
+error leaves the file untouched. Commit the first record before the first check.
 Ordinary pytest sessions never rewrite the admission record. Commit the
 record together with the tests that lower it.
 
@@ -223,3 +226,36 @@ Entries must resolve to collected items; pytest parent selectors, including
 unparametrized function IDs, are accepted. Missing positional workflow node
 selectors also fail source collection. All checks use the full population
 passed to admission, so invoke admission without `-k`, `-m`, or path narrowing.
+
+## Exact simulation lists and seed report
+
+```toml
+[[tool.pytest-admission.simulation_lists]]
+path = "tests/simulation_list.txt"
+format = "lines"
+```
+
+`simulation_lists` uses the same `lines`, `toml` and `python` declarations
+described above, but every entry must equal a collected node ID exactly.
+Patterns and parent selectors admit nothing except their literal ID; an entry
+naming no item fails. The existing inline `simulation_list` still accepts
+shell-style patterns. Neither form disables runtime sink refusal.
+
+```sh
+pytest-admission simulation-bearing --root .
+pytest-admission record --root .
+pytest-admission check --root . --base <review-base>
+```
+
+The first command prints only the walk's simulation-bearing IDs, sorted and
+one per line. It collects without running fixtures or bodies, runs no contract,
+list, selection or count checks, and needs no existing list file or record.
+Collection/configuration errors exit 1 rather than producing a partial seed.
+Review that output before saving it as the initial list.
+
+The record writer stores the total number of file entries as `simulation_listed`
+(duplicates count as entries, including across files; inline patterns do not).
+The check requires that count to match the record and refuses a recorded count
+above the review-base record. Removing entries therefore requires lowering the
+record in the same change. The writer refuses to increase an existing count.
+Pre-0.2.0 records without the field can be initialized by the writer.

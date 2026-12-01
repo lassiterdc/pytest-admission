@@ -2,7 +2,7 @@
 
 import pytest
 
-from pytest_admission.config import AdmissionConfig, Relax, read_config
+from pytest_admission.config import AdmissionConfig, HandKeptList, Relax, read_config
 
 
 def test_missing_configuration_is_inert(tmp_path):
@@ -72,3 +72,34 @@ def test_unknown_key_refuses_session(admission_project):
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines(["*misspelt*unknown key*"])
+
+
+def test_simulation_lists_reuse_declared_list_formats(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('''
+[tool.pytest-admission]
+simulation_lists = [
+  {path="nodes.txt", format="lines"},
+  {path="nodes.toml", format="toml", field="node.id"},
+  {path="nodes.py", format="python", field="NODES"},
+]
+''')
+    assert read_config(tmp_path).simulation_lists == (
+        HandKeptList("nodes.txt", "lines"),
+        HandKeptList("nodes.toml", "toml", "node.id"),
+        HandKeptList("nodes.py", "python", "NODES"),
+    )
+
+
+@pytest.mark.parametrize("value,key", [
+    pytest.param("true", "simulation_lists", id="not-tables"),
+    pytest.param('[{path="../nodes", format="lines"}]', "simulation_lists.path", id="escape"),
+    pytest.param('[{path="/nodes", format="lines"}]', "simulation_lists.path", id="absolute"),
+    pytest.param('[{path="nodes", format="glob"}]', "simulation_lists.format", id="format"),
+    pytest.param('[{path="nodes", format="toml"}]', "simulation_lists.field", id="missing-field"),
+    pytest.param('[{path="nodes", format="lines", field="nodes"}]', "simulation_lists.field", id="extra-field"),
+    pytest.param('[{path="nodes", format="lines", typo=1}]', "simulation_lists.typo", id="unknown-key"),
+])
+def test_invalid_simulation_list_declarations(tmp_path, value, key):
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest-admission]\nsimulation_lists = " + value)
+    with pytest.raises(pytest.UsageError, match=key):
+        read_config(tmp_path)

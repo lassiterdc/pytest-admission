@@ -19,6 +19,9 @@ def parse_record(text: str, label: str) -> dict:
     gaps = data.get("gaps", [])
     if not isinstance(gaps, list) or not all(isinstance(node, str) for node in gaps):
         raise pytest.UsageError(f"pytest-admission: record {label}: gaps must be a string array")
+    listed = data.get("simulation_listed", 0)
+    if type(listed) is not int or listed < 0:
+        raise pytest.UsageError(f"pytest-admission: record {label}: simulation_listed must be a non-negative integer")
     return data
 
 
@@ -64,10 +67,25 @@ def main(argv: list[str] | None = None) -> int:
             raise pytest.UsageError("pytest-admission: collection did not complete")
         path = root / admission.record
         previous = read_record(path) if path.exists() else {"gaps": []}
-        count = sum(not list(item.iter_markers("contract")) for item in collector.items)
-        if "unmarked_tests" in previous and count > previous["unmarked_tests"]:
-            raise pytest.UsageError(f"pytest-admission: admission record may only fall: {previous['unmarked_tests']} -> {count}")
-        previous["unmarked_tests"] = count
+        from pytest_admission.plugin import SIMULATION_ENTRIES
+        from pytest_admission.selection import SELECTION_GAPS
+
+        counts = {
+            "unmarked_tests": sum(not list(item.iter_markers("contract")) for item in collector.items),
+            "simulation_listed": len(collector.config.stash[SIMULATION_ENTRIES]),
+        }
+        for key, count in counts.items():
+            if key in previous and count > previous[key]:
+                raise pytest.UsageError(f"pytest-admission: {key} admission record may only fall: {previous[key]} -> {count}")
+        if admission.jobs:
+            gaps = collector.config.stash[SELECTION_GAPS]
+            added = gaps - set(previous.get("gaps", []))
+            if path.exists() and added:
+                raise pytest.UsageError(
+                    "pytest-admission: admission record may not add gaps: " + ", ".join(sorted(added))
+                )
+            previous["gaps"] = sorted(gaps)
+        previous.update(counts)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(previous, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 0

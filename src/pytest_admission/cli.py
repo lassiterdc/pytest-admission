@@ -11,13 +11,16 @@ from pytest_admission import plugin, record
 
 
 class CheckCollection:
-    def __init__(self):
+    def __init__(self, seed=False):
         self.failures = []
+        self.seed = seed
+        self.config = None
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_configure(self, config):
+        self.config = config
         config.stash[plugin.CHECK_FAILURES] = self.failures
-        config.stash[plugin.CHECK_MODE] = True
+        config.stash[plugin.SEED_MODE if self.seed else plugin.CHECK_MODE] = True
 
     def pytest_collectreport(self, report):
         if report.failed:
@@ -27,8 +30,8 @@ class CheckCollection:
         self.failures.append(("internal", " ".join(str(excrepr).split())))
 
 
-def check(root: Path, base: str) -> int:
-    collector = CheckCollection()
+def check(root: Path, base: str, *, seed: bool = False) -> int:
+    collector = CheckCollection(seed)
     captured = StringIO()
     # Ignore project addopts and PYTEST_ADDOPTS: neither may narrow the census.
     from unittest.mock import patch
@@ -52,6 +55,11 @@ def check(root: Path, base: str) -> int:
             detail = " ".join(captured.getvalue().split()) or f"pytest exited {int(status)}"
             print(f"[collection] {detail}")
         return 1
+    if seed and not collector.failures:
+        records = collector.config.stash.get(plugin.REACH_RECORDS, {})
+        for nodeid in sorted(records):
+            if records[nodeid]["tier"] == "simulation-bearing":
+                print(nodeid)
     return int(bool(collector.failures))
 
 
@@ -63,10 +71,12 @@ def main(argv: list[str] | None = None) -> int:
     check_parser.add_argument("--root", type=Path, default=Path.cwd())
     record_parser = commands.add_parser("record", help="Initialize or lower the admission record")
     record_parser.add_argument("--root", type=Path, default=Path.cwd())
+    seed_parser = commands.add_parser("simulation-bearing", help="Print exact simulation-bearing node IDs")
+    seed_parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     if args.command == "record":
         return record.main(["record", "--root", str(args.root)])
-    return check(args.root.resolve(), args.base)
+    return check(args.root.resolve(), getattr(args, "base", "HEAD"), seed=args.command == "simulation-bearing")
 
 
 if __name__ == "__main__":

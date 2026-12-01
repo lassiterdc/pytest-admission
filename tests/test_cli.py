@@ -201,3 +201,61 @@ def test_selected():
     commit()
     assert run(project, "check").ret == 0
     assert (project.path / "population_collected").exists()
+
+
+def test_simulation_seed_is_sorted_walk_only_report(admission_project, monkeypatch):
+    project = admission_project
+    project.makepyprojecttoml('''
+[tool.pytest-admission]
+sinks = ["launch_site:launch"]
+registry = "missing-contracts.toml"
+record = "missing-record.json"
+simulation_lists = [{path="missing-list.txt", format="lines"}]
+[[tool.pytest-admission.jobs]]
+name = "never-start-source"
+sources = [{workflow="missing-workflow.yml", job="missing"}]
+[tool.pytest.ini_options]
+addopts = "-k fast"
+''')
+    project.makepyfile(test_seed='''
+import pytest
+from launch_site import launch
+@pytest.fixture
+def launcher():
+    launch()
+def test_z():
+    launch()
+@pytest.mark.skip(reason="seed does not check skip marks")
+def test_a(launcher):
+    raise AssertionError("must not run")
+def test_fast():
+    raise AssertionError("must not run")
+''')
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k fast")
+    result = run(project, "simulation-bearing", "--root", str(project.path))
+    assert result.ret == 0
+    expected = ["test_seed.py::test_a", "test_seed.py::test_z"]
+    assert result.stdout.str().splitlines() == expected
+    artifacts = list((project.path / ".pytest_cache" / "admission").glob("*.json"))
+    assert len(artifacts) == 1
+    records = json.loads(artifacts[0].read_text())
+    assert sorted(node for node, reach in records.items() if reach["tier"] == "simulation-bearing") == expected
+    assert not (project.path / "launched.txt").exists()
+    assert not (project.path / "missing-record.json").exists()
+
+
+@pytest.mark.parametrize("source", ["def test_bad(:", "import missing_seed_module"], ids=["syntax", "import"])
+def test_simulation_seed_collection_errors_fail_closed(admission_project, source):
+    project = admission_project
+    project.makepyfile(test_bad=source)
+    result = run(project, "simulation-bearing")
+    assert result.ret == 1
+    assert "[collection]" in result.stdout.str()
+
+
+def test_simulation_seed_fast_population_prints_nothing(admission_project):
+    project = admission_project
+    project.makepyfile("def test_fast(): pass")
+    result = run(project, "simulation-bearing")
+    assert result.ret == 0
+    assert not result.stdout.str().strip()
