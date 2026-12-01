@@ -138,3 +138,31 @@ def test_invalid_contract_configuration(admission_project, setting):
     result = run(admission_project)
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "registry" in result.stderr.str()
+
+
+def test_changed_unmarked_test_under_subdirectory_root(contract_project):
+    project, commit = contract_project
+    sub = project.path / "sub"
+    sub.mkdir()
+    config = sub / "pyproject.toml"
+    config.write_text(
+        '[tool.pytest-admission]\n'
+        'registry = "contracts.toml"\n'
+        'record = "admission_record.json"\n'
+    )
+    (sub / "contracts.toml").write_text("contracts = []\n")
+    path = sub / "admission_record.json"
+    path.write_text('{"unmarked_tests": 1, "gaps": []}\n')
+    (sub / "test_old.py").write_text("def test_old(): pass\n")
+    base = commit()
+    (sub / "test_new.py").write_text("def test_new(): pass\n")
+    path.write_text('{"unmarked_tests": 2, "gaps": []}\n')
+    commit()
+
+    result = run(
+        project, "-c", str(config), "--rootdir", str(sub),
+        "--base", base, "--collect-only", str(sub),
+    )
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "changed test has no contract: test_new.py::test_new" in result.stderr.str()
+    assert "unmarked count" not in result.stderr.str()

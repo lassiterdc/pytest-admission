@@ -37,16 +37,17 @@ def registry_names(path: Path) -> set[str]:
 
 
 def changed_lines(root: Path, base: str) -> dict[Path, set[int]]:
+    # Git lists toplevel-relative names; pathspecs must use that same root.
     # Disabling rename detection makes a moved test a new definition.
-    paths = git(root, "diff", "--no-renames", "--name-only", "-z",
+    top = Path(git(root, "rev-parse", "--show-toplevel").strip())
+    paths = git(top, "diff", "--no-renames", "--name-only", "-z",
                 "--diff-filter=AM", f"{base}...HEAD").split("\0")
     result = {}
-    top = Path(git(root, "rev-parse", "--show-toplevel").strip())
-    ancestor = git(root, "merge-base", base, "HEAD").strip()
+    ancestor = git(top, "merge-base", base, "HEAD").strip()
     for name in filter(None, paths):
         if not name.endswith(".py"):
             continue
-        diff = git(root, "diff", "--no-renames", "--no-ext-diff", "--no-color",
+        diff = git(top, "diff", "--no-renames", "--no-ext-diff", "--no-color",
                    "--unified=0", f"{base}...HEAD", "--", name)
         lines = set()
         for start, count in re.findall(
@@ -59,7 +60,7 @@ def changed_lines(root: Path, base: str) -> dict[Path, set[int]]:
             r"^@@ -(\d+)(?:,(\d+))? \+\d+,0 @@", diff, re.MULTILINE
         )
         if deletions:
-            previous = _definitions(git(root, "show", f"{ancestor}:{name}"))
+            previous = _definitions(git(top, "show", f"{ancestor}:{name}"))
             current = _definitions((top / name).read_text(encoding="utf-8"))
             for old_start, old_count in deletions:
                 deleted = range(int(old_start), int(old_start) + int(old_count or 1))

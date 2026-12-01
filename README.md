@@ -102,6 +102,8 @@ Run the whole collection with `pytest --base <revision>`. Git's committed
 `<revision>...HEAD` diff defines added or edited tests; their function spans
 include decorators. Unmarked changed definitions fail. `--base` defaults to
 `HEAD` for an unchanged-tree run; pass the review base to check a change.
+The pytest project root may be a subdirectory of the Git repository; changed
+paths are resolved from the repository toplevel, not the project root.
 The unmarked count counts collected items, including each parametrized case,
 and must equal the record's `unmarked_tests`. It may not rise above the base
 record, and removing an unmarked item requires lowering the record in the
