@@ -1,0 +1,72 @@
+"""Collection-only admission command and the existing record writer."""
+
+import argparse
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+import pytest
+
+from pytest_admission import plugin, record
+
+
+class CheckCollection:
+    def __init__(self):
+        self.failures = []
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_configure(self, config):
+        config.stash[plugin.CHECK_FAILURES] = self.failures
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self.failures.append(("collection", " ".join(str(report.longrepr).split())))
+
+    def pytest_internalerror(self, excrepr):
+        self.failures.append(("internal", " ".join(str(excrepr).split())))
+
+
+def check(root: Path, base: str) -> int:
+    collector = CheckCollection()
+    captured = StringIO()
+    # Ignore project addopts and PYTEST_ADDOPTS: neither may narrow the census.
+    from unittest.mock import patch
+    import os
+
+    with patch.dict(os.environ, {"PYTEST_ADDOPTS": ""}), redirect_stdout(captured), redirect_stderr(captured):
+        status = pytest.main(
+            ["--collect-only", "-p", "no:terminal", "-o", "addopts=",
+             "--rootdir", str(root), "--base", base, str(root)],
+            plugins=[collector] if record._autoloads_plugin() else [collector, plugin],
+        )
+    for arm, message in collector.failures:
+        lines = message.splitlines()
+        if lines and lines[0].startswith("pytest-admission:") and len(lines) > 1:
+            lines = lines[1:]
+        for line in lines:
+            if line.strip() and not line.startswith("reach artifact:"):
+                print(f"[{arm}] {line.strip()}")
+    if status not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+        if not collector.failures:
+            detail = " ".join(captured.getvalue().split()) or f"pytest exited {int(status)}"
+            print(f"[collection] {detail}")
+        return 1
+    return int(bool(collector.failures))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="pytest-admission")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check_parser = commands.add_parser("check", help="Check the whole collection without running tests")
+    check_parser.add_argument("--base", default="HEAD", help="Review base revision (default: HEAD)")
+    check_parser.add_argument("--root", type=Path, default=Path.cwd())
+    record_parser = commands.add_parser("record", help="Initialize or lower the admission record")
+    record_parser.add_argument("--root", type=Path, default=Path.cwd())
+    args = parser.parse_args(argv)
+    if args.command == "record":
+        return record.main(["record", "--root", str(args.root)])
+    return check(args.root.resolve(), args.base)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

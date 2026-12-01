@@ -20,6 +20,32 @@ CI runs Python 3.11 and 3.12 with both pytest 8.3.4 and the newest available
 pytest below 10. Acceptance tests use isolated `pytester` subprocess sessions
 and a file-writing stand-in, not a solver or compiler.
 
+## Admission command
+
+```sh
+pytest-admission check --base <review-base>
+# Source-checkout alternative:
+python -m pytest_admission.cli check --base <review-base>
+```
+
+The command collects the full project once, never running test bodies or
+fixtures. Configured workflow sources still have their own collection-only
+subprocesses. It ignores pytest `addopts` and `PYTEST_ADDOPTS` so they cannot
+narrow the population. Each failing check prints one line prefixed with its
+arm (`selection`, `contract`, or `simulation`); collection/configuration errors
+also fail closed. Exit status is 0 on a clean collection and 1 on failure.
+`--base` defaults to `HEAD`; `--root <directory>` selects another project.
+The existing `pytest-admission record` command remains the sole record writer.
+
+## Release
+
+Version 0.1.0 is released by pushing tag `v0.1.0` after configuring the
+repository's PyPI trusted publisher for `.github/workflows/release.yml` and
+the GitHub `pypi` environment. The workflow builds the wheel and source
+distribution without publishing credentials, checks the tag against package
+metadata, then publishes through PyPI's trusted-publishing action. Tagging
+and configuring/approving publication are maintainer actions.
+
 ## Declare launch sinks
 
 Put configuration in the `pyproject.toml` at pytest's root directory:
