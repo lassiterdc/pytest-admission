@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).parent))
     pytester.makepyprojecttoml('''
 [tool.pytest-admission]
 sinks = ["launch_site:launch"]
+simulation_list = ["*.py::*"]
 [tool.pytest-admission.relax]
 env = "ADMISSION_TEST_VENUE"
 values = ["toolchain"]

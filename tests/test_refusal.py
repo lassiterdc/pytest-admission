@@ -64,6 +64,7 @@ def test_all_sinks_armed_without_relax_table(admission_project):
     project.makepyprojecttoml('''
 [tool.pytest-admission]
 sinks = ["launch_site:launch", "launch_site:Runner.launch"]
+simulation_list = ["*.py::*"]
 ''')
     project.makepyfile('''
 from launch_site import launch, Runner
