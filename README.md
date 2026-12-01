@@ -45,7 +45,7 @@ to the command's collection; the record writer retains its own collection.
 
 ## Release
 
-Version 0.2.0 is released by pushing tag `v0.2.0` after configuring the
+Version 0.2.1 is released by pushing tag `v0.2.1` after configuring the
 repository's PyPI trusted publisher for `.github/workflows/release.yml` and
 the GitHub `pypi` environment. The workflow builds the wheel and source
 distribution without publishing credentials, checks the tag against package
@@ -117,6 +117,11 @@ not a proof of absence of simulation; runtime refusal remains independent.
 Each function's analysis and each module file's top-level imports are cached
 for that collection. Every item's depth-first traversal replays those analyses
 with its own visited set, preserving route order and unresolved-call counts.
+
+Version 0.2.1 preserves each refused callable's original identity, including its
+wrapped reference. Calls to a sink through a helper in the sink's own module
+therefore remain simulation-bearing while collection has the refusal armed.
+The refusal still fails without invoking the original callable.
 
 ## Contract admission
 
