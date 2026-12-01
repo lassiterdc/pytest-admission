@@ -18,6 +18,8 @@ class Relax:
 class AdmissionConfig:
     sinks: tuple[str, ...] = ()
     relax: Relax | None = None
+    project_roots: tuple[str, ...] = (".",)
+    simulation_list: tuple[str, ...] = ()
 
 
 def _invalid(key: str, reason: str) -> pytest.UsageError:
@@ -55,7 +57,7 @@ def read_config(root: Path) -> AdmissionConfig:
     table = tool.get("pytest-admission", {})
     if not isinstance(table, dict):
         raise _invalid("pytest-admission", "expected a table")
-    _unknown_keys(table, {"sinks", "relax"})
+    _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list"})
     sinks = _strings(table.get("sinks", []), "sinks")
     for sink in sinks:
         module, separator, attribute = sink.partition(":")
@@ -76,4 +78,13 @@ def read_config(root: Path) -> AdmissionConfig:
         if not values:
             raise _invalid("relax.values", "expected at least one permitted value")
         relax = Relax(env=env, values=values)
-    return AdmissionConfig(sinks=sinks, relax=relax)
+    roots = _strings(table.get("project_roots", ["."]), "project_roots")
+    if not roots:
+        raise _invalid("project_roots", "expected at least one project root")
+    for entry in roots:
+        if not (root / entry).is_dir():
+            raise _invalid("project_roots", f"{entry!r}: directory does not exist")
+    simulation_list = _strings(table.get("simulation_list", []), "simulation_list")
+    return AdmissionConfig(
+        sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list
+    )

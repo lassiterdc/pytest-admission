@@ -53,9 +53,31 @@ The plugin is a test guard, not a sandbox: it does not intercept aliases that
 were already copied before configuration or launches outside declared sinks.
 
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
-`sinks` and `relax`, and `relax` accepts only `env` and `values`. Unknown keys,
+`sinks`, `relax`, `project_roots`, and `simulation_list`; `relax` accepts only
+`env` and `values`. Unknown keys,
 malformed tables, malformed callable names, non-string or duplicate array
 entries, missing relaxation fields, and unresolvable/non-callable sinks fail
 configuration with an error naming the field or sink. `sinks` may be empty;
 `relax.values` must contain at least one non-empty string. Environment variable
 names use letters, digits and underscores and cannot start with a digit.
+
+## Collection reach analysis
+
+`project_roots = ["."]` names directories relative to the pytest root (the
+default is the whole project). `simulation_list = ["tests/test_model.py::test_run"]`
+lists admitted simulation-bearing node IDs; shell-style patterns are accepted,
+including for parametrized IDs. The default list is empty. Being listed does
+not relax runtime refusal: only the venue token does that.
+
+Collection walks test bodies and every fixture in each item's closure, following
+statically resolved Python calls inside those roots. Reaching a declared sink,
+or an ambiguous call beneath a declared sink module, places a test in the
+`simulation-bearing` tier; otherwise it is `fast`. Unlisted simulation-bearing
+tests fail collection admission. Dynamic string-based `getattr` calls are not
+resolved: they can remain fast and still be refused at runtime.
+
+Every session writes `.pytest_cache/admission/<session-id>.json`, keyed by node
+ID, with `tier`, `sinks`, `routes` (call chains), and `unresolved_calls`. The
+artifact is written even when admission fails. Tier is also exposed as the
+`admission_tier` item user property. The walk does not execute user calls and is
+not a proof of absence of simulation; runtime refusal remains independent.
