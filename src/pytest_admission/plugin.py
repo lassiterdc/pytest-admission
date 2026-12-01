@@ -15,6 +15,18 @@ from pytest_admission.selection import SOURCE_PREFIX, check_selection
 
 
 ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
+CHECK_FAILURES = pytest.StashKey[list[tuple[str, str]]]()
+
+
+def _check(config, arm, callback, *args):
+    """Aggregate only for the command; normal pytest retains fail-fast errors."""
+    try:
+        callback(*args)
+    except pytest.UsageError as exc:
+        failures = config.stash.get(CHECK_FAILURES, None)
+        if failures is None:
+            raise
+        failures.append((arm, str(exc)))
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -40,7 +52,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     admission = config.stash[ADMISSION_CONFIG]
     if config.getoption("admission_source"):
         return
-    check_selection(config, items, admission)
+    _check(config, "selection", check_selection, config, items, admission)
     walk = ReachWalk(
         tuple((config.rootpath / path).resolve() for path in admission.project_roots),
         admission.sinks,
@@ -62,13 +74,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     artifact = directory / f"{uuid4().hex}.json"
     artifact.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     if admission.registry is not None:
-        check_contracts(config, items, admission)
+        _check(config, "contract", check_contracts, config, items, admission)
     if refused:
-        raise pytest.UsageError(
+        error = (
             "pytest-admission: simulation_list missing simulation-bearing tests:\n"
             + "\n".join(refused)
             + f"\nreach artifact: {artifact}"
         )
+        failures = config.stash.get(CHECK_FAILURES, None)
+        if failures is None:
+            raise pytest.UsageError(error)
+        failures.append(("simulation", error))
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:

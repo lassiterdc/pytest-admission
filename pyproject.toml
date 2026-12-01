@@ -24,7 +24,7 @@ test = ["pytest>=8.3.4,<10"]
 admission = "pytest_admission.plugin"
 
 [project.scripts]
-pytest-admission = "pytest_admission.record:main"
+pytest-admission = "pytest_admission.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

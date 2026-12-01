@@ -1,0 +1,151 @@
+"""Exercise command exits in isolated real-project subprocesses."""
+
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+
+def run(project, *args):
+    return project.run(sys.executable, "-m", "pytest_admission.cli", *args)
+
+
+def set_count(project, count):
+    (project.path / "admission_record.json").write_text(json.dumps({"unmarked_tests": count, "gaps": []}))
+
+
+def test_clean_collection_never_runs_bodies_or_fixtures(contract_project):
+    project, commit = contract_project
+    project.makepyfile('''
+import pytest
+@pytest.fixture
+def forbidden():
+    raise AssertionError("fixture executed")
+def test_clean(forbidden):
+    raise AssertionError("body executed")
+''')
+    set_count(project, 1)
+    commit()
+    result = run(project, "check")
+    assert result.ret == 0
+    assert not result.stdout.str().strip()
+
+
+@pytest.mark.parametrize("source,names,count,arm", [
+    pytest.param("@pytest.mark.contract('missing')\ndef test_case(): pass", [], 0, "unregistered contract", id="unregistered"),
+    pytest.param("@pytest.mark.contract('a')\n@pytest.mark.contract('b')\ndef test_case(): pass", ["a", "b"], 0, "multiple contracts", id="multiple"),
+    pytest.param("def test_case(): pass", ["unused"], 1, "contract has no item", id="unused"),
+    pytest.param("def test_case(): pass", [], 0, "unmarked count", id="count"),
+    pytest.param("@pytest.mark.skip(reason='never')\ndef test_case(): pass", [], 1, "unconditional skip", id="skip"),
+])
+def test_check_failing_arms(contract_project, source, names, count, arm):
+    project, commit = contract_project
+    project.makepyfile("import pytest\n" + source)
+    (project.path / "contracts.toml").write_text("contracts = " + json.dumps(names))
+    set_count(project, count)
+    commit()
+    result = run(project, "check")
+    assert result.ret == 1
+    lines = result.stdout.str().splitlines()
+    assert len(lines) == 1
+    assert arm in lines[0]
+    assert lines[0].startswith("[selection]" if arm == "unconditional skip" else "[contract]")
+
+
+def test_base_is_forwarded(contract_project):
+    project, commit = contract_project
+    project.makepyfile(test_case="def test_old(): pass")
+    set_count(project, 1)
+    base = commit()
+    project.makepyfile(test_case="def test_new(): pass")
+    commit()
+    assert run(project, "check").ret == 0
+    result = run(project, "check", "--base", base)
+    assert result.ret == 1
+    assert "[contract] changed test has no contract:" in result.stdout.str()
+    assert "test_new" in result.stdout.str()
+
+
+def test_all_checks_reported_in_one_population_collection(admission_project):
+    project = admission_project
+    project.makepyprojecttoml('''
+[tool.pytest-admission]
+sinks = ["launch_site:launch"]
+registry = "contracts.toml"
+record = "admission_record.json"
+''')
+    (project.path / "contracts.toml").write_text('contracts = []')
+    set_count(project, 0)
+    project.makepyfile('''
+import pytest
+from launch_site import launch
+with open("collections.txt", "a") as stream:
+    stream.write("collected\\n")
+@pytest.mark.skip(reason="never")
+@pytest.mark.contract("unknown")
+def test_bad():
+    launch()
+''')
+    project.run("git", "init", "-q")
+    project.run("git", "config", "user.email", "tests@example.invalid")
+    project.run("git", "config", "user.name", "Admission Tests")
+    project.run("git", "add", ".")
+    project.run("git", "commit", "-qm", "baseline")
+    result = run(project, "check")
+    assert result.ret == 1
+    lines = result.stdout.str().splitlines()
+    assert len(lines) == 3
+    assert {line.split()[0] for line in lines} == {"[selection]", "[contract]", "[simulation]"}
+    assert (project.path / "collections.txt").read_text() == "collected\n"
+    assert not (project.path / "launched.txt").exists()
+
+
+def test_addopts_cannot_narrow_collection(contract_project, monkeypatch):
+    project, commit = contract_project
+    project.makepyfile(test_cases='''
+import pytest
+def test_good(): pass
+@pytest.mark.skip(reason="never")
+def test_bad(): pass
+''')
+    set_count(project, 2)
+    with (project.path / "pyproject.toml").open("a") as stream:
+        stream.write('\n[tool.pytest.ini_options]\naddopts = "-k good"\n')
+    commit()
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k good")
+    assert run(project, "check").ret == 1
+
+
+@pytest.mark.parametrize("source", ["def test_broken(:", "import module_that_does_not_exist"], ids=["syntax", "import"])
+def test_collection_errors_fail_closed(admission_project, source):
+    project = admission_project
+    project.makepyfile(source)
+    result = run(project, "check")
+    assert result.ret == 1
+    assert "[collection]" in result.stdout.str()
+
+
+def test_configuration_error_is_one_line(admission_project):
+    project = admission_project
+    project.makepyprojecttoml('[tool.pytest-admission]\nsinks = 7')
+    result = run(project, "check")
+    assert result.ret == 1
+    assert len(result.stdout.str().splitlines()) == 1
+    assert "sinks" in result.stdout.str()
+
+
+def test_record_subcommand_preserved(contract_project):
+    project, commit = contract_project
+    project.makepyfile("def test_clean(): pass")
+    set_count(project, 1)
+    commit()
+    assert run(project, "record").ret == 0
+    assert json.loads((project.path / "admission_record.json").read_text())["unmarked_tests"] == 1
+
+
+def test_console_entrypoint_targets_dispatcher():
+    metadata = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    assert metadata["project"]["scripts"]["pytest-admission"] == "pytest_admission.cli:main"
+    assert metadata["project"]["version"] == "0.1.0"
