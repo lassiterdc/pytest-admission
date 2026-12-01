@@ -175,6 +175,8 @@ expressions. An env value may use `${{ matrix.KEY }}` from a finite
 `strategy.matrix`: literal axes, `include` and `exclude` are expanded, and
 distinct argument sets are unioned. This supports step env declarations such
 as `SHARD: ${{ matrix.shard }}` with `--ci-shard "${SHARD}/${SHARD_COUNT}"`.
+Single-quoted or backslash-escaped dollar signs in pytest arguments fail closed
+instead of being expanded; ordinary double-quoted references remain supported.
 Unknown references, dynamic matrices, other workflow expressions and command
 substitutions fail closed. Workflow shell, test bodies and launcher scripts
 are never executed by the check; collection does import tests and conftests.

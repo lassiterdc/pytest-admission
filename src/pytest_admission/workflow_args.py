@@ -40,6 +40,7 @@ def source_invocations(root: Path, source: Source, launchers: tuple[str, ...]) -
             for line in step["run"].replace("\\\n", " ").splitlines():
                 # Remove fd prefixes before shlex loses operator adjacency.
                 line = _FD_PREFIX.sub(lambda match: "" if match.group("fd") else match.group(), line)
+                line = _protect_literal_dollars(line)
                 # Shell control operators delimit commands, including uv's prefix.
                 lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
                 lexer.whitespace_split = True
@@ -48,7 +49,7 @@ def source_invocations(root: Path, source: Source, launchers: tuple[str, ...]) -
                     if token and all(char in ";&|<>" for char in token):
                         if command:
                             if command[0] == "cd" and len(command) == 2:
-                                directory = str(Path(directory) / command[1])
+                                directory = str(Path(directory) / command[1].replace("\0", "$"))
                             else:
                                 args = _pytest_args(command, launchers)
                                 if args is not None:
@@ -68,6 +69,38 @@ def source_invocations(root: Path, source: Source, launchers: tuple[str, ...]) -
         return tuple(invocations)
     except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise pytest.UsageError(f"pytest-admission: workflow source {label}: {exc}") from exc
+
+
+def _protect_literal_dollars(line: str) -> str:
+    """Keep dollar quoting provenance until after shlex tokenizes the command.
+
+    NUL cannot occur in shell input, so it unambiguously marks a dollar that
+    must not be expanded. Only pytest arguments carrying it are refused.
+    """
+    if "\0" in line:
+        raise ValueError("workflow shell contains NUL")
+    characters = list(line)
+    quote = None
+    index = 0
+    while index < len(characters):
+        char = characters[index]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            elif char == "$":
+                characters[index] = "\0"
+        elif char == "\\" and index + 1 < len(characters):
+            following = characters[index + 1]
+            if following == "$":
+                characters[index + 1] = "\0"
+            if quote is None or following in '$`"\\':
+                index += 1
+        elif char == quote:
+            quote = None
+        elif quote is None and char in "'\"":
+            quote = char
+        index += 1
+    return "".join(characters)
 
 
 def _scalar(value) -> str:
@@ -116,6 +149,8 @@ def _matrix_rows(job) -> list[dict]:
 
 
 def _argument_variants(args: list[str], environment: dict, job) -> list[tuple[str, ...]]:
+    if any("\0" in arg for arg in args):
+        raise ValueError("pytest arguments contain a single-quoted or escaped dollar")
     names = {match.group(1) or match.group(2) for arg in args for match in _ENV_REFERENCE.finditer(arg)}
     values = {name: _scalar(environment[name]) for name in names}
     rows = _matrix_rows(job) if any(_MATRIX_REFERENCE.search(value) for value in values.values()) else [{}]

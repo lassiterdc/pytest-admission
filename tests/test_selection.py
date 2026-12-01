@@ -323,3 +323,18 @@ def test_matrix_env_sources_cover_the_union_under_pytester(contract_project):
     }}}))
     commit()
     assert run(project).ret == 0
+
+
+@pytest.mark.parametrize("argument", [
+    pytest.param("'$X'", id="single-quoted"),
+    pytest.param("'${X}'", id="single-quoted-braced"),
+    pytest.param(r"\$X", id="escaped"),
+    pytest.param(r"\${X}", id="escaped-braced"),
+    pytest.param(r'"\$X"', id="double-quoted-escaped"),
+    pytest.param(r'"\${X}"', id="double-quoted-escaped-braced"),
+    pytest.param('prefix\'$X\'"$X"', id="mixed-literal-and-active"),
+    pytest.param(r'prefix\$X"$X"', id="mixed-escaped-and-active"),
+])
+def test_workflow_literal_dollar_references_fail_closed(tmp_path, argument):
+    with pytest.raises(pytest.UsageError, match="workflow source"):
+        workflow_invocations(tmp_path, f"pytest {argument}", step_env={"X": "tests"})
