@@ -1,0 +1,30 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
+        pytest: ['lowest', 'highest']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install package and selected pytest endpoint
+        shell: bash
+        run: |
+          python -m pip install -e '.[test]'
+          if [[ '${{ matrix.pytest }}' == 'lowest' ]]; then
+            python -m pip install 'pytest==8.3.4'
+          else
+            python -m pip install --upgrade 'pytest>=8.3.4,<10'
+          fi
+      - name: Run plugin tests (including pytester subprocess sessions)
+        run: python -m pytest -q
