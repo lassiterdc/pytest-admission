@@ -2,12 +2,17 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import shlex
 
 import pytest
 import yaml
 
 from pytest_admission.config import Source
+
+# Match quoted/escaped text intact; only the named arm is an unquoted fd prefix.
+_FD_PREFIX = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<fd>(?<![^\s;&|])[0-9]+)(?=[<>])""")
+
 
 
 @dataclass(frozen=True)
@@ -29,15 +34,14 @@ def source_invocations(root: Path, source: Source, launchers: tuple[str, ...]) -
                 continue
             directory = step.get("working-directory", defaults.get("working-directory", "."))
             for line in step["run"].replace("\\\n", " ").splitlines():
+                # Remove fd prefixes before shlex loses operator adjacency.
+                line = _FD_PREFIX.sub(lambda match: "" if match.group("fd") else match.group(), line)
                 # Shell control operators delimit commands, including uv's prefix.
                 lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
                 lexer.whitespace_split = True
                 command = []
                 for token in [*lexer, ";"]:
                     if token and all(char in ";&|<>" for char in token):
-                        # shlex separates the fd prefix in redirects such as 2>&1.
-                        if ("<" in token or ">" in token) and command and command[-1].isdigit():
-                            command.pop()
                         if command:
                             if command[0] == "cd" and len(command) == 2:
                                 directory = str(Path(directory) / command[1])

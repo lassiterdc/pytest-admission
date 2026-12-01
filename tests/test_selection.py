@@ -181,3 +181,17 @@ def test_available(): pass
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
     result.assert_outcomes(passed=1)
     assert result.ret == 0
+
+
+@pytest.mark.parametrize("options,expected", [
+    pytest.param("-n 4 > log", ("-n", "4"), id="worker-count"),
+    pytest.param("--maxfail 2 > log", ("--maxfail", "2"), id="maxfail"),
+    pytest.param('--maxfail "2" > log', ("--maxfail", "2"), id="quoted-number"),
+])
+def test_workflow_redirect_preserves_numeric_arguments(tmp_path, options, expected):
+    (tmp_path / "ci.yml").write_text(
+        "jobs:\n  unit:\n    steps:\n      - run: pytest tests " + options + "\n"
+    )
+    invocations = source_invocations(tmp_path, Source("ci.yml", "unit"), ())
+    assert len(invocations) == 1
+    assert invocations[0].args == ("tests", *expected)

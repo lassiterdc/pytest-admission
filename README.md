@@ -149,6 +149,9 @@ import tests and conftests. Every source is collected in a fresh subprocess
 with its paths, markers, deselections and plugin options intact.
 File-descriptor redirects such as `2>&1`, including before `| tee log`, do not
 become positional pytest arguments.
+Only an unquoted number directly adjacent to `<` or `>` is an fd prefix.
+Numeric pytest arguments separated from the redirect, such as `-n 4 > log`
+or `--maxfail 2 > log`, are preserved.
 
 Set `launchers = ["scripts/collect_launcher.py"]` in the main admission table
 for a command whose pytest arguments follow `--`. Sources within one logical
