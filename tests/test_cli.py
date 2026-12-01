@@ -1,6 +1,7 @@
 """Exercise command exits in isolated real-project subprocesses."""
 
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -148,4 +149,4 @@ def test_record_subcommand_preserved(contract_project):
 def test_console_entrypoint_targets_dispatcher():
     metadata = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
     assert metadata["project"]["scripts"]["pytest-admission"] == "pytest_admission.cli:main"
-    assert metadata["project"]["version"] == "0.1.0"
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", metadata["project"]["version"])

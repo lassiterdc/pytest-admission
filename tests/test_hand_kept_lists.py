@@ -9,6 +9,7 @@ from pytest_admission.hand_kept import read_list
 @pytest.mark.parametrize("format,field,text", [
     pytest.param("lines", None, "# comment\ntest_items.py::test_known\n\n", id="lines"),
     pytest.param("toml", "suite.nodes", '[suite]\nnodes = ["test_items.py::test_known"]\n', id="toml-array"),
+    pytest.param("toml", "node.id", '[[node]]\nid = "test_items.py::test_known"\ngroup = "gating"\nreason = "memory"\n', id="toml-table-array"),
     pytest.param("python", "NODES", 'raise RuntimeError("must not import")\nNODES = ("test_items.py::test_known",)\n', id="python-tuple"),
     pytest.param("python", "NODES", 'NODES: list[str] = ["test_items.py::test_known"]\n', id="python-list"),
 ])
@@ -79,3 +80,33 @@ def test_selection_configuration_errors_name_field(admission_project, config, ke
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines([f"*{key}:*"])
+
+
+def test_toml_table_array_reads_every_id(tmp_path):
+    (tmp_path / "nodes.toml").write_text('''
+[[node]]
+id = "test_items.py::test_memory"
+group = "gating"
+reason = "memory"
+[[node]]
+id = "test_items.py::test_time"
+group = "nonrequired"
+reason = "time"
+''')
+    assert read_list(tmp_path, HandKeptList("nodes.toml", "toml", "node.id")) == (
+        "test_items.py::test_memory", "test_items.py::test_time",
+    )
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param('[[node]]\nid = "known"\n[[node]]\ngroup = "gating"', id="missing-id"),
+    pytest.param('[[node]]\nid = "known"\n[[node]]\nid = 42', id="non-string-id"),
+    pytest.param('[[node]]\nid = ""', id="empty-id"),
+    pytest.param('node = ["known"]', id="not-table-array"),
+    pytest.param('[[node]]\nid = ["known"]', id="nested-array"),
+    pytest.param('[[node]\nid = "known"', id="invalid-toml"),
+])
+def test_toml_table_array_fails_closed(tmp_path, text):
+    (tmp_path / "nodes.toml").write_text(text)
+    with pytest.raises(pytest.UsageError, match="hand-kept list"):
+        read_list(tmp_path, HandKeptList("nodes.toml", "toml", "node.id"))

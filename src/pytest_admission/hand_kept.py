@@ -16,9 +16,7 @@ def read_list(root: Path, declaration: HandKeptList) -> tuple[str, ...]:
         if declaration.format == "lines":
             value = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         elif declaration.format == "toml":
-            value = tomllib.loads(text)
-            for key in declaration.field.split("."):
-                value = value[key]
+            value = _toml_field(tomllib.loads(text), declaration.field.split("."))
         else:
             tree = ast.parse(text, filename=str(path))
             assignments = []
@@ -36,6 +34,19 @@ def read_list(root: Path, declaration: HandKeptList) -> tuple[str, ...]:
         return tuple(value)
     except (OSError, UnicodeError, ValueError, SyntaxError, KeyError, TypeError) as exc:
         raise pytest.UsageError(f"pytest-admission: hand-kept list {path}: {exc}") from exc
+
+
+def _toml_field(value, keys: list[str]):
+    """Project a dotted field through tables and arrays of tables."""
+    if not keys:
+        return value
+    if isinstance(value, list):
+        if not all(isinstance(entry, dict) for entry in value):
+            raise ValueError("field must traverse an array of tables")
+        return [_toml_field(entry, keys) for entry in value]
+    if not isinstance(value, dict):
+        raise ValueError("field must traverse a table")
+    return _toml_field(value[keys[0]], keys[1:])
 
 
 def missing_entries(entries, nodeids: set[str]) -> list[str]:
