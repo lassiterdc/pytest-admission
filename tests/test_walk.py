@@ -130,7 +130,7 @@ def test_fast():
 def test_invalid_walk_configuration(admission_project, extra, key):
     project = admission_project
     project.makepyprojecttoml('[tool.pytest-admission]\n' + extra)
-    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines([f"*{key}:*"])
 

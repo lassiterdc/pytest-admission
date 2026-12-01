@@ -67,6 +67,18 @@ def test_check_collection_does_not_write_record(contract_project):
     assert path.read_bytes() == before
 
 
+def test_ordinary_collection_does_not_write_record(contract_project):
+    project, commit = contract_project
+    project.makepyfile(test_case="def test_old(): pass")
+    path = project.path / "admission_record.json"
+    path.write_text('{"unmarked_tests": 2, "gaps": []}\n')
+    before = path.read_bytes()
+    commit()
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "--collect-only")
+    assert result.ret == 0
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("source", ["def test_bad(: pass", 'import pytest\n@pytest.mark.contract("missing")\ndef test_bad(): pass'])
 def test_failed_collection_does_not_write_record(contract_project, source):
     project, commit = contract_project
