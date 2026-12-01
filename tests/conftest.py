@@ -41,3 +41,27 @@ env = "ADMISSION_TEST_VENUE"
 values = ["toolchain"]
 ''')
     return pytester
+
+
+@pytest.fixture
+def contract_project(admission_project):
+    """A real Git history is part of the changed-definition contract."""
+    project = admission_project
+    project.makepyprojecttoml('''
+[tool.pytest-admission]
+registry = "contracts.toml"
+record = "admission_record.json"
+''')
+    (project.path / "contracts.toml").write_text('contracts = []\n')
+    (project.path / "admission_record.json").write_text('{"unmarked_tests": 0, "gaps": []}\n')
+    project.run("git", "init", "-q")
+    project.run("git", "config", "user.email", "tests@example.invalid")
+    project.run("git", "config", "user.name", "Admission Tests")
+    (project.path / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
+
+    def commit():
+        assert project.run("git", "add", ".").ret == 0
+        assert project.run("git", "commit", "-qm", "test snapshot").ret == 0
+        return project.run("git", "rev-parse", "HEAD").stdout.str().strip()
+
+    return project, commit

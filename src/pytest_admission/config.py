@@ -20,6 +20,8 @@ class AdmissionConfig:
     relax: Relax | None = None
     project_roots: tuple[str, ...] = (".",)
     simulation_list: tuple[str, ...] = ()
+    registry: str | None = None
+    record: str | None = None
 
 
 def _invalid(key: str, reason: str) -> pytest.UsageError:
@@ -57,7 +59,7 @@ def read_config(root: Path) -> AdmissionConfig:
     table = tool.get("pytest-admission", {})
     if not isinstance(table, dict):
         raise _invalid("pytest-admission", "expected a table")
-    _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list"})
+    _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record"})
     sinks = _strings(table.get("sinks", []), "sinks")
     for sink in sinks:
         module, separator, attribute = sink.partition(":")
@@ -85,6 +87,18 @@ def read_config(root: Path) -> AdmissionConfig:
         if not (root / entry).is_dir():
             raise _invalid("project_roots", f"{entry!r}: directory does not exist")
     simulation_list = _strings(table.get("simulation_list", []), "simulation_list")
+    paths = {}
+    for key in ("registry", "record"):
+        value = table.get(key)
+        if value is not None:
+            if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+                raise _invalid(key, "expected a non-empty project-relative path")
+            if not (root / value).resolve().is_relative_to(root.resolve()):
+                raise _invalid(key, "path must remain inside the project")
+        paths[key] = value
+    if (paths["registry"] is None) != (paths["record"] is None):
+        raise _invalid("registry/record", "must be configured together")
     return AdmissionConfig(
-        sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list
+        sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
+        registry=paths["registry"], record=paths["record"],
     )
