@@ -54,11 +54,12 @@ def check_selection(config: pytest.Config, items: list[pytest.Item], admission) 
             if mark.name == "skip":
                 errors.append(f"unconditional skip: {item.nodeid}")
             elif mark.name == "skipif":
+                conditions = (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
                 capability = mark.kwargs.get("capability")
                 if capability is not None:
                     if not isinstance(capability, str) or capability not in capabilities:
                         errors.append(f"capability skip has no configured provider ({capability!r}): {item.nodeid}")
-                elif not mark.args or any(condition is True for condition in mark.args):
+                elif not conditions or any(condition is True for condition in conditions):
                     errors.append(f"unconditional skip: {item.nodeid}")
     for declaration in admission.hand_kept_lists:
         errors.extend(f"hand-kept list {declaration.path} entry names no item: {entry}"

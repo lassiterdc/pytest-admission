@@ -35,6 +35,9 @@ def source_invocations(root: Path, source: Source, launchers: tuple[str, ...]) -
                 command = []
                 for token in [*lexer, ";"]:
                     if token and all(char in ";&|<>" for char in token):
+                        # shlex separates the fd prefix in redirects such as 2>&1.
+                        if ("<" in token or ">" in token) and command and command[-1].isdigit():
+                            command.pop()
                         if command:
                             if command[0] == "cd" and len(command) == 2:
                                 directory = str(Path(directory) / command[1])

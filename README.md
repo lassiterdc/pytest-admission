@@ -147,6 +147,8 @@ closed; resolve those selections into literal commands. Workflow shell, test
 bodies and launcher scripts are never executed by the check; collection does
 import tests and conftests. Every source is collected in a fresh subprocess
 with its paths, markers, deselections and plugin options intact.
+File-descriptor redirects such as `2>&1`, including before `| tee log`, do not
+become positional pytest arguments.
 
 Set `launchers = ["scripts/collect_launcher.py"]` in the main admission table
 for a command whose pytest arguments follow `--`. Sources within one logical
@@ -155,8 +157,10 @@ only gaps already in the **HEAD-committed** admission record's JSON `gaps`;
 six jobs permits no gaps. A second source is not another job. The check does
 not rewrite the record, and jobs require the configured registry/record pair.
 
-An unconditional `skip` or literal-true `skipif` fails collection. A capability
-skip uses `@pytest.mark.skipif(condition, capability="network", reason="...")`;
+An unconditional `skip` or literal-true `skipif` fails collection.
+Conditions may be positional or supplied as `condition=`; false boolean and
+string-expression conditions are not classified as unconditional skips.
+A capability skip uses `@pytest.mark.skipif(condition, capability="network", reason="...")`;
 at least one configured logical job must declare that capability.
 
 List formats are `lines` (one ID per nonblank line, `#` comments permitted),

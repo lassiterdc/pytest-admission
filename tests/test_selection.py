@@ -158,3 +158,26 @@ def test_unresolvable_source_refuses(tmp_path, command):
     (tmp_path / "ci.yml").write_text("jobs:\n  unit:\n    steps:\n      - run: " + command + "\n")
     with pytest.raises(pytest.UsageError, match="workflow source"):
         source_invocations(tmp_path, Source("ci.yml", "unit"), ("scripts/launcher.py",))
+
+
+@pytest.mark.parametrize("redirect", ["2>&1", "2>&1 | tee log"], ids=["stderr", "stderr-pipe"])
+def test_workflow_redirect_does_not_become_pytest_argument(tmp_path, redirect):
+    (tmp_path / "ci.yml").write_text(
+        "jobs:\n  unit:\n    steps:\n      - run: pytest tests " + redirect + "\n"
+    )
+    invocations = source_invocations(tmp_path, Source("ci.yml", "unit"), ())
+    assert len(invocations) == 1
+    assert invocations[0].args == ("tests",)
+
+
+@pytest.mark.parametrize("condition", ["False", '"False"'], ids=["boolean", "expression"])
+def test_keyword_skipif_condition_is_conditional(admission_project, condition):
+    project = admission_project
+    project.makepyfile(test_keyword=f'''
+import pytest
+@pytest.mark.skipif(condition={condition}, reason="conditional availability")
+def test_available(): pass
+''')
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result.assert_outcomes(passed=1)
+    assert result.ret == 0
