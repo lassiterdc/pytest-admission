@@ -102,6 +102,20 @@ loopback or a Unix socket. Other processes and loopback connections run.
 Outside a declared sink's call nothing is refused. A test that doubles the
 launch (for example by monkeypatching `subprocess.run`) inside the sink runs.
 
+A sink keeps the kind it was declared with: a `staticmethod` or `classmethod`
+sink is wrapped as one, so an instance call and a class call both work. A
+generator, coroutine or async-generator sink is active only while its body
+executes: the sink is active during each resumption and not between yields or
+while the body is suspended on the event loop, so the consumer's own launches
+and other tasks' launches are not refused for a sink they did not call.
+
+Residuals the lists cannot close: a command string run through a shell that
+hides the program behind a shell construct (`cd x && cmake`, `FOO=1 cmake`,
+`echo hi; cmake`, `bash -c cmake`), `env` options (`env -i cmake`,
+`env -u X cmake`; only leading `NAME=value` words are skipped), and
+`socket.connect_ex`, which is not intercepted (`connect` and so
+`socket.create_connection` are).
+
 The refusal is armed by default in every session. Only an exact, case-sensitive
 match between the configured environment variable and one of `values` leaves
 the original callables untouched. Missing, empty, misspelt, and other

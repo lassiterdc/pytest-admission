@@ -40,16 +40,10 @@ if os.environ.get("FORBID_SESSION_SUBPROCESSES"):
     def forbidden(*args, **kwargs):
         raise AssertionError("ordinary/source session started a subprocess")
 
-    # Forbid subprocesses throughout collection only. Test bodies then run with the
-    # real Popen, so the launch-scoped refusal is what stops the sink's launch.
-    @pytest.hookimpl(wrapper=True)
-    def pytest_collection():
-        original = subprocess.Popen
-        subprocess.Popen = forbidden
-        try:
-            return (yield)
-        finally:
-            subprocess.Popen = original
+    # Forbid every subprocess for the whole session, in every phase. The plugin
+    # wraps this __init__ at pytest_configure, so the launch-scoped refusal checks
+    # first and fails the sink's launch before this is reached.
+    subprocess.Popen.__init__ = forbidden
 ''')
     monkeypatch.setenv("FORBID_SESSION_SUBPROCESSES", "1")
     options = ["--admission-source"] if source_mode else []

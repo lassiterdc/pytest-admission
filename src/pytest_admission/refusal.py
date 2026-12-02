@@ -1,6 +1,7 @@
 """Refuse the launches a declared sink starts, for the lifetime of a pytest config."""
 
 from functools import wraps
+import inspect
 from importlib import import_module
 import ipaddress
 import os
@@ -108,17 +109,123 @@ def _off_machine(address: object) -> str | None:
     return f"connection to {host}:{port}"
 
 
-def _guarded(sink: str, original):
-    # Keep global aliases recognisable to the walk while the refusal is armed.
+def _step(sink: str, call, *args: object, **kwargs: object):
+    """Run one resumption of a sink's body with the sink active, and no longer."""
+    _ACTIVE.append(sink)
+    try:
+        return call(*args, **kwargs)
+    finally:
+        _ACTIVE.pop()
+
+
+def _generator_guard(sink: str, original):
     @wraps(original)
     def guarded(*args: object, **kwargs: object):
-        _ACTIVE.append(sink)
+        # The sink is active only while its body executes, never between yields,
+        # when the consumer's own code runs.
+        body = original(*args, **kwargs)
         try:
-            return original(*args, **kwargs)
-        finally:
-            _ACTIVE.pop()
+            value = _step(sink, body.send, None)
+            while True:
+                try:
+                    sent = yield value
+                except GeneratorExit:
+                    _step(sink, body.close)
+                    raise
+                except BaseException as exc:
+                    value = _step(sink, body.throw, exc)
+                else:
+                    value = _step(sink, body.send, sent)
+        except StopIteration as stop:
+            return stop.value
 
     return guarded
+
+
+class _Active:
+    """Await `awaitable`, with the sink active only while its body executes.
+
+    Every suspension to the event loop pops the sink, so another task is never
+    refused for a sink it did not call.
+    """
+
+    def __init__(self, sink: str, awaitable) -> None:
+        self.sink = sink
+        self.awaitable = awaitable
+
+    def __await__(self):
+        iterator = self.awaitable.__await__()
+        sent, error = None, None
+        while True:
+            try:
+                if error is not None:
+                    yielded = _step(self.sink, iterator.throw, error)
+                else:
+                    yielded = _step(self.sink, iterator.send, sent)
+            except StopIteration as stop:
+                return stop.value
+            try:
+                sent, error = (yield yielded), None
+            except GeneratorExit:
+                if hasattr(iterator, "close"):
+                    _step(self.sink, iterator.close)
+                raise
+            except BaseException as exc:
+                sent, error = None, exc
+
+
+def _coroutine_guard(sink: str, original):
+    @wraps(original)
+    async def guarded(*args: object, **kwargs: object):
+        return await _Active(sink, original(*args, **kwargs))
+
+    return guarded
+
+
+def _async_generator_guard(sink: str, original):
+    @wraps(original)
+    async def guarded(*args: object, **kwargs: object):
+        body = original(*args, **kwargs)
+        try:
+            value = await _Active(sink, body.asend(None))
+            while True:
+                try:
+                    sent = yield value
+                except GeneratorExit:
+                    await _Active(sink, body.aclose())
+                    raise
+                except BaseException as exc:
+                    value = await _Active(sink, body.athrow(exc))
+                else:
+                    value = await _Active(sink, body.asend(sent))
+        except StopAsyncIteration:
+            return
+
+    return guarded
+
+
+def _guarded(sink: str, original):
+    # Keep global aliases recognisable to the walk while the refusal is armed.
+    if inspect.isasyncgenfunction(original):
+        return _async_generator_guard(sink, original)
+    if inspect.iscoroutinefunction(original):
+        return _coroutine_guard(sink, original)
+    if inspect.isgeneratorfunction(original):
+        return _generator_guard(sink, original)
+
+    @wraps(original)
+    def guarded(*args: object, **kwargs: object):
+        return _step(sink, original, *args, **kwargs)
+
+    return guarded
+
+
+def _replacement(sink: str, owner: object, name: str, original):
+    """Wrap the sink, keeping the descriptor kind it was declared with."""
+    raw = inspect.getattr_static(owner, name)
+    if isinstance(raw, (staticmethod, classmethod)):
+        return type(raw)(_guarded(sink, raw.__func__))
+    return _guarded(sink, original)
 
 
 def _process_start(admission: AdmissionConfig, original, command_of):
@@ -207,7 +314,7 @@ def install_refusals(config: pytest.Config, admission: AdmissionConfig) -> None:
     config.add_cleanup(patches.undo)
     for owner, name, sink, original in targets:
         try:
-            patches.setattr(owner, name, _guarded(sink, original))
+            patches.setattr(owner, name, _replacement(sink, owner, name, original))
         except (AttributeError, TypeError) as exc:
             raise pytest.UsageError(
                 f"[tool.pytest-admission] sinks: cannot replace {sink!r}: {exc}"

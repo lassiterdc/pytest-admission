@@ -35,6 +35,7 @@ def pytest_configure(config):
     monkeypatch.setenv("PATH", f"{stub_directory}{os.pathsep}{os.environ['PATH']}")
     pytester.makepyfile(
         launch_site='''
+import asyncio
 import socket
 import subprocess
 
@@ -48,10 +49,38 @@ def launch():
     subprocess.run(["admission-launch-stub"], check=True)
     return 42
 
+def call(function, *args, **kwargs):
+    return function(*args, **kwargs)
+
+def generator(command):
+    subprocess.run(command)
+    received = yield "first"
+    yield received
+    return "done"
+
+async def coroutine(command):
+    await asyncio.sleep(0)
+    subprocess.run(command)
+    return "done"
+
+async def async_generator(command):
+    await asyncio.sleep(0)
+    subprocess.run(command)
+    yield "first"
+
 class Runner:
     @staticmethod
     def launch():
         return launch()
+
+    @staticmethod
+    def static_run(command):
+        return subprocess.run(command).returncode
+
+    @classmethod
+    def class_run(cls, command):
+        assert cls is Runner
+        return subprocess.run(command).returncode
 '''
     )
     pytester.makeconftest('''

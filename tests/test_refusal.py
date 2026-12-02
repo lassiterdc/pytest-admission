@@ -282,3 +282,182 @@ def test_refused_then_free():
 ''')
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
     result.assert_outcomes(passed=1)
+
+
+KINDS_CONFIGURATION = '''
+[tool.pytest-admission]
+sinks = [
+  "launch_site:call", "launch_site:generator", "launch_site:coroutine",
+  "launch_site:async_generator", "launch_site:Runner.static_run", "launch_site:Runner.class_run",
+]
+launch_executables = ["admission-launch-stub"]
+simulation_list = ["*.py::*"]
+'''
+
+REFUSAL_HELPERS = '''
+import os
+import shutil
+import subprocess
+import pytest
+
+STUB = "admission-launch-stub"
+STUB_PATH = shutil.which(STUB)
+
+def refused(sink, function, *args, **kwargs):
+    with pytest.raises(pytest.fail.Exception, match=f"refused launch {STUB} in sink launch_site:{sink}"):
+        function(*args, **kwargs)
+'''
+
+
+def kinds_project(project, body):
+    project.makepyprojecttoml(KINDS_CONFIGURATION)
+    project.makepyfile(REFUSAL_HELPERS + "from launch_site import *\n" + body)
+
+
+def test_static_and_class_sinks_keep_their_descriptor_kind(admission_project):
+    project = admission_project
+    kinds_project(project, '''
+import inspect
+
+def test_descriptor_kinds_are_kept():
+    assert isinstance(inspect.getattr_static(Runner, "static_run"), staticmethod)
+    assert isinstance(inspect.getattr_static(Runner, "class_run"), classmethod)
+
+@pytest.mark.parametrize("access", ["instance", "class"])
+def test_launch_free_calls_run(access):
+    target = Runner() if access == "instance" else Runner
+    assert target.static_run(["git", "--version"]) == 0
+    assert target.class_run(["git", "--version"]) == 0
+
+@pytest.mark.parametrize("access", ["instance", "class"])
+def test_launching_calls_are_refused(access):
+    target = Runner() if access == "instance" else Runner
+    refused("Runner.static_run", target.static_run, [STUB])
+    refused("Runner.class_run", target.class_run, [STUB])
+''')
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result.assert_outcomes(passed=5)
+    assert not (project.path / "launched.txt").exists()
+
+
+def test_generator_sink_is_active_only_while_its_body_runs(admission_project):
+    project = admission_project
+    kinds_project(project, '''
+def test_launch_in_the_body_is_refused():
+    refused("generator", lambda: list(generator([STUB])))
+
+def test_values_sends_and_return_pass_through():
+    body = generator(["git", "--version"])
+    assert next(body) == "first"
+    assert body.send("sent") == "sent"
+    with pytest.raises(StopIteration) as stop:
+        next(body)
+    assert stop.value.value == "done"
+
+def test_consumer_between_yields_is_not_refused():
+    body = generator(["git", "--version"])
+    assert next(body) == "first"
+    assert subprocess.run([STUB]).returncode == 0
+    body.close()
+
+def test_throw_and_close_reach_the_body():
+    body = generator(["git", "--version"])
+    next(body)
+    with pytest.raises(ValueError, match="thrown"):
+        body.throw(ValueError("thrown"))
+    other = generator(["git", "--version"])
+    next(other)
+    other.close()
+    with pytest.raises(StopIteration):
+        next(other)
+''')
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result.assert_outcomes(passed=4)
+    assert (project.path / "launched.txt").read_text() == "launched"
+
+
+def test_coroutine_and_async_generator_sinks_are_refused_in_the_body(admission_project):
+    project = admission_project
+    kinds_project(project, '''
+import asyncio
+import inspect
+
+async def collect(agen):
+    return [value async for value in agen]
+
+def test_coroutine_launch_is_refused():
+    refused("coroutine", asyncio.run, coroutine([STUB]))
+
+def test_coroutine_result_passes_through():
+    assert asyncio.run(coroutine(["git", "--version"])) == "done"
+    assert inspect.iscoroutinefunction(coroutine)
+
+def test_other_tasks_are_not_refused_while_the_sink_is_suspended():
+    async def bystander():
+        await asyncio.sleep(0)
+        return subprocess.run([STUB]).returncode
+
+    async def main():
+        return await asyncio.gather(coroutine(["git", "--version"]), bystander())
+
+    assert asyncio.run(main()) == ["done", 0]
+
+def test_async_generator_launch_is_refused():
+    refused("async_generator", asyncio.run, collect(async_generator([STUB])))
+
+def test_async_generator_values_pass_through():
+    assert asyncio.run(collect(async_generator(["git", "--version"]))) == ["first"]
+    assert inspect.isasyncgenfunction(async_generator)
+''')
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result.assert_outcomes(passed=5)
+
+
+def test_every_launch_primitive_is_refused_in_every_command_form(admission_project):
+    project = admission_project
+    kinds_project(project, '''
+from pathlib import Path
+
+def exec_case(name):
+    function = getattr(os, name)
+    environ = dict(os.environ)
+    path = STUB_PATH if "p" not in name[4:] else STUB
+    arguments = {
+        "execl": (path, STUB), "execlp": (path, STUB), "execle": (path, STUB, environ),
+        "execlpe": (path, STUB, environ), "execv": (path, [STUB]), "execvp": (path, [STUB]),
+        "execve": (path, [STUB], environ), "execvpe": (path, [STUB], environ),
+    }[name]
+    refused("call", call, function, *arguments)
+
+@pytest.mark.parametrize("name", ["execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe"])
+def test_exec_family_is_refused_before_replacing_the_process(name):
+    exec_case(name)
+
+@pytest.mark.parametrize("command", [STUB, f"env A=1 {STUB}", f"{STUB} --flag"])
+def test_shell_strings_are_refused(command):
+    refused("call", call, subprocess.run, command, shell=True)
+    refused("call", call, os.system, command)
+
+def test_shell_strings_without_a_named_launch_run():
+    assert call(subprocess.run, "git --version", shell=True).returncode == 0
+    assert call(os.system, "git --version") == 0
+
+def test_posix_spawn_is_refused_and_unnamed_programs_run():
+    refused("call", call, os.posix_spawn, STUB_PATH, [STUB], dict(os.environ))
+    refused("call", call, os.posix_spawnp, STUB, [STUB], dict(os.environ))
+    pid = call(os.posix_spawnp, "git", ["git", "--version"], dict(os.environ))
+    assert os.waitpid(pid, 0)[1] == 0
+
+def test_executable_keyword_decides_the_program():
+    refused("call", call, subprocess.run, ["innocuous"], executable=STUB_PATH)
+    assert call(subprocess.run, [STUB, "--version"], executable=shutil.which("git")).returncode == 0
+
+def test_bytes_and_path_commands_are_judged_like_strings():
+    refused("call", call, subprocess.run, [STUB.encode()])
+    refused("call", call, subprocess.run, STUB.encode(), shell=True)
+    refused("call", call, subprocess.run, [Path(STUB_PATH)])
+    assert call(subprocess.run, [b"git", b"--version"]).returncode == 0
+''')
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q")
+    result.assert_outcomes(passed=8 + 3 + 1 + 1 + 1 + 1)
+    assert not (project.path / "launched.txt").exists()
