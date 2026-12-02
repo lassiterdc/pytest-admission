@@ -25,6 +25,33 @@ values = ["toolchain", "cluster"]
     )
 
 
+def test_launch_keys_are_read(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('''
+[tool.pytest-admission]
+launch_executables = ["cmake", "mpirun"]
+launch_modules = ["snakemake", "package.runner"]
+''')
+    config = read_config(tmp_path)
+    assert config.launch_executables == ("cmake", "mpirun")
+    assert config.launch_modules == ("snakemake", "package.runner")
+    assert read_config(tmp_path).sinks == ()
+
+
+def test_launch_keys_default_to_no_launches(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[tool.pytest-admission]\nsinks = ["a:b"]')
+    config = read_config(tmp_path)
+    assert config.launch_executables == () and config.launch_modules == ()
+
+
+def test_malformed_launch_key_refuses_session(admission_project):
+    project = admission_project
+    project.makepyprojecttoml('[tool.pytest-admission]\nlaunch_modules = "snakemake"')
+    project.makepyfile('def test_never_runs():\n    assert False')
+    result = project.runpytest_subprocess("-p", "pytest_admission.plugin")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*launch_modules*expected an array of non-empty strings*"])
+
+
 @pytest.mark.parametrize(
     ("body", "key"),
     [
@@ -43,6 +70,18 @@ values = ["toolchain", "cluster"]
         pytest.param('relax = {env = "VENUE", values = []}', 'relax.values', id="empty-values"),
         pytest.param('relax = {env = "VENUE", values = [true]}', 'relax.values', id="value-not-string"),
         pytest.param('relax = {env = "VENUE", values = ["yes"], typo = 1}', 'relax.typo', id="unknown-relax-key"),
+        pytest.param('relax = {env = "VENUE", values = ["yes"], scoped = true}', 'relax.scoped', id="relax-scoped-is-unknown"),
+        pytest.param('launch_executables = "cmake"', 'launch_executables', id="executables-not-array"),
+        pytest.param('launch_executables = [1]', 'launch_executables', id="executable-not-string"),
+        pytest.param('launch_executables = [""]', 'launch_executables', id="empty-executable"),
+        pytest.param('launch_executables = ["cmake", "cmake"]', 'launch_executables', id="duplicate-executable"),
+        pytest.param('launch_executables = ["/usr/bin/cmake"]', 'launch_executables', id="executable-path"),
+        pytest.param('launch_executables = ["cmake build"]', 'launch_executables', id="executable-with-space"),
+        pytest.param('launch_modules = true', 'launch_modules', id="modules-not-array"),
+        pytest.param('launch_modules = [1]', 'launch_modules', id="module-not-string"),
+        pytest.param('launch_modules = ["snakemake", "snakemake"]', 'launch_modules', id="duplicate-module"),
+        pytest.param('launch_modules = ["snake-make"]', 'launch_modules', id="module-not-identifier"),
+        pytest.param('launch_modules = ["snakemake."]', 'launch_modules', id="module-trailing-dot"),
     ],
 )
 def test_invalid_configuration_names_key(tmp_path, body, key):

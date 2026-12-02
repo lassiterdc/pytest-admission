@@ -1,6 +1,8 @@
 """Explicit subprocess harness using this checkout's source."""
 
+import os
 from pathlib import Path
+import stat
 
 import pytest
 
@@ -23,18 +25,62 @@ from pytest_admission.plugin import CHECK_MODE
 def pytest_configure(config):
     config.stash[CHECK_MODE] = True
 ''')
+    # The fixture sink starts a launch executable that is a stub on the test's own
+    # PATH, so a refusal test never runs a real tool.
+    stub_directory = pytester.path / "stub_bin"
+    stub_directory.mkdir()
+    stub = stub_directory / "admission-launch-stub"
+    stub.write_text("#!/bin/sh\nprintf launched > launched.txt\n", encoding="utf-8")
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{stub_directory}{os.pathsep}{os.environ['PATH']}")
     pytester.makepyfile(
         launch_site='''
-from pathlib import Path
+import asyncio
+import socket
+import subprocess
+
+def run(command):
+    return subprocess.run(command).returncode
+
+def connect(address):
+    socket.create_connection(address, timeout=1).close()
 
 def launch():
-    Path("launched.txt").write_text("launched", encoding="utf-8")
+    subprocess.run(["admission-launch-stub"], check=True)
     return 42
+
+def call(function, *args, **kwargs):
+    return function(*args, **kwargs)
+
+def generator(command):
+    subprocess.run(command)
+    received = yield "first"
+    yield received
+    return "done"
+
+async def coroutine(command):
+    await asyncio.sleep(0)
+    subprocess.run(command)
+    return "done"
+
+async def async_generator(command):
+    await asyncio.sleep(0)
+    subprocess.run(command)
+    yield "first"
 
 class Runner:
     @staticmethod
     def launch():
         return launch()
+
+    @staticmethod
+    def static_run(command):
+        return subprocess.run(command).returncode
+
+    @classmethod
+    def class_run(cls, command):
+        assert cls is Runner
+        return subprocess.run(command).returncode
 '''
     )
     pytester.makeconftest('''
@@ -45,6 +91,7 @@ sys.path.insert(0, str(Path(__file__).parent))
     pytester.makepyprojecttoml('''
 [tool.pytest-admission]
 sinks = ["launch_site:launch"]
+launch_executables = ["admission-launch-stub"]
 simulation_list = ["*.py::*"]
 [tool.pytest-admission.relax]
 env = "ADMISSION_TEST_VENUE"
