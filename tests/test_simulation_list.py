@@ -14,6 +14,7 @@ def configure(project, entries, *, record_count=None):
     project.makepyprojecttoml('''
 [tool.pytest-admission]
 sinks = ["launch_site:launch"]
+launch_executables = ["admission-launch-stub"]
 registry = "contracts.toml"
 record = "admission_record.json"
 simulation_lists = [{path="simulation.txt", format="lines"}]

@@ -45,7 +45,7 @@ to the command's collection; the record writer retains its own collection.
 
 ## Release
 
-Version 0.2.1 is released by pushing tag `v0.2.1` after configuring the
+Version 0.3.0 is released by pushing tag `v0.3.0` after configuring the
 repository's PyPI trusted publisher for `.github/workflows/release.yml` and
 the GitHub `pypi` environment. The workflow builds the wheel and source
 distribution without publishing credentials, checks the tag against package
@@ -71,11 +71,36 @@ project, not a copied alias. Target modules must be importable at session
 configuration time (use an installed package or pytest's `pythonpath` setting).
 Importing a target module must not itself launch work.
 
-Before collection, `pytest_configure` imports and resolves every declared sink,
-then replaces each with a callable that fails with
-`pytest-admission: refused sink <configured name>`. No original call is made.
-A call from a fixture fails during setup. Originals are restored when pytest
+Before collection, `pytest_configure` imports and resolves every declared sink
+and wraps each one. The refusal acts at the launch, not at the sink's call:
+while a declared sink runs, a launch the configuration names fails the calling
+test with `pytest-admission: refused launch <launch> in sink <configured name>`
+and starts nothing. A sink call that starts no named launch proceeds. A refused
+launch inside a fixture fails during setup. Originals are restored when pytest
 cleans up its configuration, including failed sessions.
+
+Two keys name the launches:
+
+```toml
+[tool.pytest-admission]
+launch_executables = ["cmake", "make", "mpirun", "snakemake"]
+launch_modules = ["snakemake"]
+```
+
+`launch_executables` holds executable base names that start a launch;
+`launch_modules` holds Python modules whose `python -m <module>` starts one.
+While a declared sink runs without the relaxing token, the refusal first
+resolves the program the operating system would execute: a leading `env` and
+its `NAME=value` words are skipped. Other wrappers (`nice`, `timeout`,
+`bash -c`, `conda run`) are not resolved, so a launch behind one is a residual
+these lists cannot close. It then refuses a `subprocess.Popen` (and so `run`,
+`call`, `check_call` and `check_output`), `os.exec*`, `os.posix_spawn*` or
+`os.system` whose executable base name is in `launch_executables`, unless its
+only argument is `--version` or `-version`; a `python -m <module>` with the
+module in `launch_modules`; and any `socket.connect` to an address that is not
+loopback or a Unix socket. Other processes and loopback connections run.
+Outside a declared sink's call nothing is refused. A test that doubles the
+launch (for example by monkeypatching `subprocess.run`) inside the sink runs.
 
 The refusal is armed by default in every session. Only an exact, case-sensitive
 match between the configured environment variable and one of `values` leaves
@@ -85,14 +110,17 @@ The plugin is a test guard, not a sandbox: it does not intercept aliases that
 were already copied before configuration or launches outside declared sinks.
 
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
-`sinks`, `relax`, `project_roots`, `simulation_list`, `registry`, `record`,
-`simulation_lists`, `jobs`, `launchers`, and `hand_kept_lists`;
-`relax` accepts only `env` and `values`. Unknown keys,
-malformed tables, malformed callable names, non-string or duplicate array
-entries, missing relaxation fields, and unresolvable/non-callable sinks fail
-configuration with an error naming the field or sink. `sinks` may be empty;
-`relax.values` must contain at least one non-empty string. Environment variable
-names use letters, digits and underscores and cannot start with a digit.
+`sinks`, `relax`, `launch_executables`, `launch_modules`, `project_roots`,
+`simulation_list`, `registry`, `record`, `simulation_lists`, `jobs`,
+`launchers`, and `hand_kept_lists`; `relax` accepts only `env` and `values`.
+Unknown keys (`relax.scoped` among them), malformed tables, malformed callable
+names, non-string or duplicate array entries, missing relaxation fields, and
+unresolvable/non-callable sinks fail configuration with an error naming the
+field or sink. `sinks` may be empty; `relax.values` must contain at least one
+non-empty string. Environment variable names use letters, digits and
+underscores and cannot start with a digit. `launch_executables` entries are
+bare executable names (no path separator or whitespace); `launch_modules`
+entries are dotted module names.
 
 ## Collection reach analysis
 
@@ -118,10 +146,10 @@ Each function's analysis and each module file's top-level imports are cached
 for that collection. Every item's depth-first traversal replays those analyses
 with its own visited set, preserving route order and unresolved-call counts.
 
-Version 0.2.1 preserves each refused callable's original identity, including its
+Version 0.3.0 keeps each declared sink's original identity, including its
 wrapped reference. Calls to a sink through a helper in the sink's own module
 therefore remain simulation-bearing while collection has the refusal armed.
-The refusal still fails without invoking the original callable.
+The refusal acts at the launch inside the sink (see above), not at the sink's call.
 
 ## Contract admission
 

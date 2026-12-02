@@ -10,6 +10,7 @@ def configure(project, listed=False, extra=""):
     project.makepyprojecttoml(f'''
 [tool.pytest-admission]
 sinks = ["launch_site:launch"]
+launch_executables = ["admission-launch-stub"]
 simulation_list = { '["*.py::*"]' if listed else '[]' }
 {extra}
 ''')
@@ -71,7 +72,7 @@ def test_dynamic():
 ''')
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-p", "admission_checks", "-q")
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*pytest-admission: refused sink launch_site:launch*"])
+    result.stdout.fnmatch_lines(["*pytest-admission: refused launch admission-launch-stub in sink launch_site:launch*"])
     record, = artifact(project).values()
     assert record["tier"] == "fast"
     assert record["sinks"] == []

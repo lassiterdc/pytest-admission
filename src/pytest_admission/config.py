@@ -46,6 +46,8 @@ class AdmissionConfig:
     launchers: tuple[str, ...] = ()
     hand_kept_lists: tuple[HandKeptList, ...] = ()
     simulation_lists: tuple[HandKeptList, ...] = ()
+    launch_executables: tuple[str, ...] = ()
+    launch_modules: tuple[str, ...] = ()
 
 
 def _invalid(key: str, reason: str) -> pytest.UsageError:
@@ -84,7 +86,8 @@ def read_config(root: Path) -> AdmissionConfig:
     if not isinstance(table, dict):
         raise _invalid("pytest-admission", "expected a table")
     _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record",
-                          "jobs", "launchers", "hand_kept_lists", "simulation_lists"})
+                          "jobs", "launchers", "hand_kept_lists", "simulation_lists",
+                          "launch_executables", "launch_modules"})
     sinks = _strings(table.get("sinks", []), "sinks")
     for sink in sinks:
         module, separator, attribute = sink.partition(":")
@@ -92,6 +95,14 @@ def read_config(root: Path) -> AdmissionConfig:
             part.isidentifier() for part in module.split(".") + attribute.split(".")
         ):
             raise _invalid("sinks", f"{sink!r}: expected 'module:qualified.callable'")
+    launch_executables = _strings(table.get("launch_executables", []), "launch_executables")
+    for executable in launch_executables:
+        if "/" in executable or "\\" in executable or any(ch.isspace() for ch in executable):
+            raise _invalid("launch_executables", f"{executable!r}: expected an executable base name")
+    launch_modules = _strings(table.get("launch_modules", []), "launch_modules")
+    for module in launch_modules:
+        if not all(part.isidentifier() for part in module.split(".")):
+            raise _invalid("launch_modules", f"{module!r}: expected a dotted module name")
     relax = None
     if "relax" in table:
         value = table["relax"]
@@ -128,6 +139,7 @@ def read_config(root: Path) -> AdmissionConfig:
         sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
         registry=paths["registry"], record=paths["record"],
         jobs=jobs, launchers=launchers, hand_kept_lists=lists, simulation_lists=simulation_lists,
+        launch_executables=launch_executables, launch_modules=launch_modules,
     )
 
 

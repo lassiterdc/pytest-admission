@@ -11,6 +11,7 @@ def test_collection_has_no_checks_or_subprocesses(admission_project, monkeypatch
     project.makepyprojecttoml('''
 [tool.pytest-admission]
 sinks = ["launch_site:launch"]
+launch_executables = ["admission-launch-stub"]
 registry = "contracts.toml"
 record = "admission_record.json"
 [[tool.pytest-admission.jobs]]
@@ -31,13 +32,24 @@ def test_unlisted():
 import os
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 if os.environ.get("FORBID_SESSION_SUBPROCESSES"):
     def forbidden(*args, **kwargs):
         raise AssertionError("ordinary/source session started a subprocess")
-    subprocess.Popen = forbidden
+
+    # Forbid subprocesses throughout collection only. Test bodies then run with the
+    # real Popen, so the launch-scoped refusal is what stops the sink's launch.
+    @pytest.hookimpl(wrapper=True)
+    def pytest_collection():
+        original = subprocess.Popen
+        subprocess.Popen = forbidden
+        try:
+            return (yield)
+        finally:
+            subprocess.Popen = original
 ''')
     monkeypatch.setenv("FORBID_SESSION_SUBPROCESSES", "1")
     options = ["--admission-source"] if source_mode else []
@@ -46,7 +58,7 @@ if os.environ.get("FORBID_SESSION_SUBPROCESSES"):
     assert not (project.path / ".pytest_cache" / "admission").exists()
     result = project.runpytest_subprocess("-p", "pytest_admission.plugin", "-q", *options)
     result.assert_outcomes(failed=1)
-    assert "refused sink launch_site:launch" in result.stdout.str()
+    assert "refused launch admission-launch-stub in sink launch_site:launch" in result.stdout.str()
     assert not (project.path / "launched.txt").exists()
     assert not (project.path / ".pytest_cache" / "admission").exists()
 
