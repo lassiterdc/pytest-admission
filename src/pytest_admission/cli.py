@@ -1,4 +1,4 @@
-"""Collection-only admission command and the existing record writer."""
+"""Collection-only admission checks, the admission record and the tier ratchet."""
 
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from pytest_admission import plugin, record
+from pytest_admission import plugin, ratchet, record
+from pytest_admission.timing import OUTCOME_NOTICES
 
 
 class CheckCollection:
@@ -50,6 +51,9 @@ def check(root: Path, base: str, *, seed: bool = False) -> int:
         for line in lines:
             if line.strip() and not line.startswith("reach artifact:"):
                 print(f"[{arm}] {line.strip()}")
+    if collector.config is not None:
+        for notice in collector.config.stash.get(OUTCOME_NOTICES, []):
+            print(f"[outcomes] {notice}")
     if status not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
         if not collector.failures:
             detail = " ".join(captured.getvalue().split()) or f"pytest exited {int(status)}"
@@ -73,9 +77,12 @@ def main(argv: list[str] | None = None) -> int:
     record_parser.add_argument("--root", type=Path, default=Path.cwd())
     seed_parser = commands.add_parser("simulation-bearing", help="Print exact simulation-bearing node IDs")
     seed_parser.add_argument("--root", type=Path, default=Path.cwd())
+    ratchet.add_parser(commands)
     args = parser.parse_args(argv)
     if args.command == "record":
         return record.main(["record", "--root", str(args.root)])
+    if args.command == "ratchet":
+        return ratchet.run_cli(args)
     return check(args.root.resolve(), getattr(args, "base", "HEAD"), seed=args.command == "simulation-bearing")
 
 

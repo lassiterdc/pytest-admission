@@ -33,19 +33,19 @@ fixtures. Configured workflow sources have collection-only subprocesses,
 started when the command's session configures so they overlap its collection.
 It ignores pytest `addopts` and `PYTEST_ADDOPTS` so they cannot
 narrow the population. Each failing check prints one line prefixed with its
-arm (`selection`, `contract`, or `simulation`); collection/configuration errors
+arm (`selection`, `contract`, `simulation`, or `outcomes`); collection/configuration errors
 also fail closed. Exit status is 0 on a clean collection and 1 on failure.
 `--base` defaults to `HEAD`; `--root <directory>` selects another project.
-The existing `pytest-admission record` command remains the sole record writer.
+The existing `pytest-admission record` command remains the sole admission-record writer.
 
 Ordinary pytest sessions (including source collections and xdist workers)
-install the runtime sink refusal only: no reach walk, admission checks,
-reach artifacts or source-collection subprocesses. Admission checks belong
-to the command's collection; the record writer retains its own collection.
+install the runtime sink refusal. They do not run reach analysis, admission
+checks or source-collection subprocesses. Test runs may opt in to writing a
+separate tier timing record, described below.
 
 ## Release
 
-Version 0.3.0 is released by pushing tag `v0.3.0` after configuring the
+Version 0.4.0 is released by pushing tag `v0.4.0` after configuring the
 repository's PyPI trusted publisher for `.github/workflows/release.yml` and
 the GitHub `pypi` environment. The workflow builds the wheel and source
 distribution without publishing credentials, checks the tag against package
@@ -126,7 +126,7 @@ were already copied before configuration or launches outside declared sinks.
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
 `sinks`, `relax`, `launch_executables`, `launch_modules`, `project_roots`,
 `simulation_list`, `registry`, `record`, `simulation_lists`, `jobs`,
-`launchers`, and `hand_kept_lists`; `relax` accepts only `env` and `values`.
+`launchers`, `hand_kept_lists`, `ceilings`, and `tier_records`; `relax` accepts only `env` and `values`.
 Unknown keys (`relax.scoped` among them), malformed tables, malformed callable
 names, non-string or duplicate array entries, missing relaxation fields, and
 unresolvable/non-callable sinks fail configuration with an error naming the
@@ -273,6 +273,86 @@ Entries must resolve to collected items; pytest parent selectors, including
 unparametrized function IDs, are accepted. Missing positional workflow node
 selectors also fail source collection. All checks use the full population
 passed to admission, so invoke admission without `-k`, `-m`, or path narrowing.
+
+## Tier records and ratchet
+
+```toml
+[tool.pytest-admission.ceilings]
+path = "tests/tier_ceilings.json"
+
+[tool.pytest-admission.tier_records]
+directory = "~/.local/state/my-project/tier-records"
+```
+
+The directory may be relative to the project root or absolute (including
+`~`). Set `PYTEST_ADMISSION_TIER` to a tier name when running tests to write a
+versioned `tier-record-*.json`. Collection-only runs never write timing.
+The record captures the checkout's commit, wall time, cores, session time not
+owned by a test, and each test's outcome, setup, body and failing seconds.
+Fixture setup is measured separately by definition, scope node and parameter
+index. Each distinct fixture's setup is charged once and divided among its
+users; if it was set up more than once, use the mean measured setup when
+joining the parts. Failing and skipped rows do not enter the tier figure.
+
+| Environment variable | When to set it |
+| --- | --- |
+| `PYTEST_ADMISSION_HOST` | Use a stable reference-host label instead of the hostname on equivalent hosted runners. |
+| `PYTEST_ADMISSION_EXECUTION_MODE` | Defaults to `serial`. Set a common mode for sharded or xdist runs; mandatory with xdist workers. |
+| `PYTEST_ADMISSION_SOLVER_PRESENT` | `true` if the tier runs with a solver; defaults to `false`. |
+| `PYTEST_ADMISSION_RUN_ID`, `PYTEST_ADMISSION_PART` | For a partitioned run, supply the same run ID to every part and the distinct part number as `1/8`, `2/8`, etc. For a single run both may be omitted. Use a new ID for a new attempt. |
+| `PYTEST_ADMISSION_WORKFLOW`, `PYTEST_ADMISSION_JOB` | Set both to the exact workflow path and job ID in `jobs.sources` to use this record in the all-skip check. |
+| `PYTEST_ADMISSION_RECORD_DIR` | Override the output directory for this run. |
+| `PYTEST_ADMISSION_HISTORY_DIR` | During `check`, read downloaded timing records from this directory instead of the configured directory. |
+
+For example:
+
+```sh
+pytest-admission ratchet --tier fast --host ubuntu-latest \
+  --execution-mode xdist-8x-auto --base origin/main --records downloaded/
+```
+
+`--records` accepts a file or a directory and can be repeated. Without it,
+the command reads the configured state directory. For Actions history, pass
+`--github-repo OWNER/REPO --github-workflow test.yml` and provide an
+Actions-read `GH_TOKEN` or `GITHUB_TOKEN`. Optionally pass `--github-branch`.
+Upload files inside artifacts named `tier-record-<tier>-<key>-<run-id>`;
+separate shard artifacts may append a part suffix. Pass the current run's
+files via `--records` while its workflow is still in progress. Only complete
+uncached runs with a commit are eligible. A sharded run needs all parts and a
+disjoint node set. Copies of the same record count once. Its largest part
+wall time is reported, never ratcheted.
+Use `--commit SHA` to count one pinned commit when seeding a new history.
+
+Start the committed ceilings file with `{"ceilings": []}`. The command prints
+a `PROPOSED CEILING` JSON row for a new or lower ceiling; it never updates the
+file. A row identifies `tier`, `host`, `execution_mode`, and `solver_present`,
+and stores the five-run median in `seconds` and that window's range in
+`tolerance`. Later windows are compared against the stored sum, not their own
+range. Pass `--base` with the review base: raising a ceiling requires appending
+a `rulings` entry with `from`, `to`, `decision` and a nonempty array of `tests`;
+the tolerance cannot change at an unchanged ceiling.
+For the tier and key being checked, a new or changed ceiling must match the
+median and range of the five eligible runs that set it. Keep those records
+available for review even if newer runs become available.
+
+Exit status 3 means **not evaluated** (no committed ceiling, or fewer than
+five records when checking an unchanged ceiling). A ceiling edit without
+five supporting records refuses with status 1. With five runs and a ceiling,
+a median over the ceiling plus its tolerance refuses with status 1. In a tier
+with at least 100 counted tests
+and fixture instances, a test body or fixture setup over 1% of the tier figure
+also refuses; smaller tiers report the largest item without a cap.
+`--report-only` reports these excesses without refusing on time.
+
+With `tier_records` configured, `check` also joins each node's collection
+selection to the latest eligible outcomes from each selecting source. When a
+job has multiple pytest selections, stage a record for each selection.
+A test skipped in every selection that includes it fails admission.
+A pass or failure from any selecting source disproves all-skip even if other
+sources have no record.
+With no such outcome and missing evidence, `check` prints `NOT EVALUATED`
+and names the missing sources. Hosted callers should stage the latest records
+of all configured sources in the history directory before running this check.
 
 ## Exact simulation lists and seed report
 

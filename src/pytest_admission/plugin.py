@@ -16,6 +16,7 @@ from pytest_admission.contract import RECORD_MODE, check_contracts, git
 from pytest_admission.hand_kept import read_list
 from pytest_admission.record import parse_record, read_record
 from pytest_admission.selection import SOURCE_PREFIX, check_selection, start_sources
+from pytest_admission.timing import check_outcomes, start_outcome_sources, start_recorder
 
 
 ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
@@ -53,10 +54,13 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[ADMISSION_CONFIG] = admission
     install_refusals(config, admission)
     config.addinivalue_line("markers", "contract(name): registered test contract")
+    start_recorder(config, admission)
     if not config.getoption("admission_source") and (
         config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False)
     ):
-        _check(config, "selection", start_sources, config, admission)
+        start = (start_outcome_sources if admission.tier_records is not None and admission.jobs
+                 and config.stash.get(CHECK_MODE, False) else start_sources)
+        _check(config, "selection", start, config, admission)
 
 
 def simulation_entries(config, items, admission):
@@ -106,6 +110,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     admission = config.stash[ADMISSION_CONFIG]
     if not seed:
         _check(config, "selection", check_selection, config, items, admission)
+        if admission.jobs and admission.tier_records is not None and config.stash.get(CHECK_MODE, False):
+            _check(config, "outcomes", check_outcomes, config, items, admission)
         _check(config, "simulation", simulation_entries, config, items, admission)
     admitted = set(config.stash.get(SIMULATION_ENTRIES, []))
     walk = ReachWalk(

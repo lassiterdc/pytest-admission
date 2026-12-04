@@ -48,6 +48,8 @@ class AdmissionConfig:
     simulation_lists: tuple[HandKeptList, ...] = ()
     launch_executables: tuple[str, ...] = ()
     launch_modules: tuple[str, ...] = ()
+    ceilings: str | None = None
+    tier_records: Path | None = None
 
 
 def _invalid(key: str, reason: str) -> pytest.UsageError:
@@ -87,7 +89,7 @@ def read_config(root: Path) -> AdmissionConfig:
         raise _invalid("pytest-admission", "expected a table")
     _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record",
                           "jobs", "launchers", "hand_kept_lists", "simulation_lists",
-                          "launch_executables", "launch_modules"})
+                          "launch_executables", "launch_modules", "ceilings", "tier_records"})
     sinks = _strings(table.get("sinks", []), "sinks")
     for sink in sinks:
         module, separator, attribute = sink.partition(":")
@@ -123,34 +125,47 @@ def read_config(root: Path) -> AdmissionConfig:
         if not (root / entry).is_dir():
             raise _invalid("project_roots", f"{entry!r}: directory does not exist")
     simulation_list = _strings(table.get("simulation_list", []), "simulation_list")
-    paths = {}
-    for key in ("registry", "record"):
-        value = table.get(key)
-        if value is not None:
-            if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
-                raise _invalid(key, "expected a non-empty project-relative path")
-            if not (root / value).resolve().is_relative_to(root.resolve()):
-                raise _invalid(key, "path must remain inside the project")
-        paths[key] = value
+    paths = {key: _project_path(root, table[key], key) if key in table else None
+             for key in ("registry", "record")}
     if (paths["registry"] is None) != (paths["record"] is None):
         raise _invalid("registry/record", "must be configured together")
+    ceilings = _path_table(table, "ceilings", "path")
+    if ceilings is not None:
+        ceilings = _project_path(root, ceilings, "ceilings.path")
+    directory = _path_table(table, "tier_records", "directory")
+    tier_records = (root / Path(directory).expanduser()).resolve() if directory is not None else None
     jobs, launchers, lists, simulation_lists = _selection_config(table, root)
     return AdmissionConfig(
         sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
         registry=paths["registry"], record=paths["record"],
         jobs=jobs, launchers=launchers, hand_kept_lists=lists, simulation_lists=simulation_lists,
         launch_executables=launch_executables, launch_modules=launch_modules,
+        ceilings=ceilings, tier_records=tier_records,
     )
 
 
-def _selection_config(table: dict, root: Path):
-    def path(value, key):
-        if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
-            raise _invalid(key, "expected a non-empty project-relative path")
-        if not (root / value).resolve().is_relative_to(root.resolve()):
-            raise _invalid(key, "path must remain inside the project")
-        return value
+def _project_path(root, value, key):
+    if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+        raise _invalid(key, "expected a non-empty project-relative path")
+    if not (root / value).resolve().is_relative_to(root.resolve()):
+        raise _invalid(key, "path must remain inside the project")
+    return value
 
+
+def _path_table(table, key, field):
+    if key not in table:
+        return None
+    row = table[key]
+    if not isinstance(row, dict):
+        raise _invalid(key, "expected a table")
+    _unknown_keys(row, {field}, f"{key}.")
+    value = row.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise _invalid(f"{key}.{field}", "expected a non-empty path")
+    return value
+
+
+def _selection_config(table: dict, root: Path):
     def tables(key):
         value = table.get(key, [])
         if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
@@ -171,7 +186,7 @@ def _selection_config(table: dict, root: Path):
             if not isinstance(source, dict):
                 raise _invalid("jobs.sources", "expected a table")
             _unknown_keys(source, {"workflow", "job"}, "jobs.sources.")
-            workflow = path(source.get("workflow"), "jobs.sources.workflow")
+            workflow = _project_path(root, source.get("workflow"), "jobs.sources.workflow")
             job = source.get("job")
             if not isinstance(job, str) or not job.strip():
                 raise _invalid("jobs.sources.job", "expected a non-empty string")
@@ -181,12 +196,12 @@ def _selection_config(table: dict, root: Path):
         raise _invalid("jobs", "expected at most six logical jobs")
     launchers = _strings(table.get("launchers", []), "launchers")
     for launcher in launchers:
-        path(launcher, "launchers")
+        _project_path(root, launcher, "launchers")
     def read_declarations(key):
         lists = []
         for row in tables(key):
             _unknown_keys(row, {"path", "format", "field"}, f"{key}.")
-            file = path(row.get("path"), f"{key}.path")
+            file = _project_path(root, row.get("path"), f"{key}.path")
             format = row.get("format")
             if format not in ("lines", "toml", "python"):
                 raise _invalid(f"{key}.format", "expected lines, toml or python")
