@@ -1,4 +1,4 @@
-"""Collection-only admission checks, the admission record and the tier ratchet."""
+"""Collection admission, the admission record, the tier ratchet and the kill matrix."""
 
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pytest_admission import plugin, ratchet, record
+from pytest_admission import killmatrix, plugin, ratchet, record
 from pytest_admission.timing import OUTCOME_NOTICES
 
 
@@ -78,11 +78,14 @@ def main(argv: list[str] | None = None) -> int:
     seed_parser = commands.add_parser("simulation-bearing", help="Print exact simulation-bearing node IDs")
     seed_parser.add_argument("--root", type=Path, default=Path.cwd())
     ratchet.add_parser(commands)
+    killmatrix.add_parser(commands)
     args = parser.parse_args(argv)
     if args.command == "record":
         return record.main(["record", "--root", str(args.root)])
     if args.command == "ratchet":
         return ratchet.run_cli(args)
+    if args.command == "kill-matrix":
+        return killmatrix.run_cli(args)
     return check(args.root.resolve(), getattr(args, "base", "HEAD"), seed=args.command == "simulation-bearing")
 
 
