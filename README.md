@@ -38,6 +38,12 @@ also fail closed. Exit status is 0 on a clean collection and 1 on failure.
 `--base` defaults to `HEAD`; `--root <directory>` selects another project.
 The existing `pytest-admission record` command remains the sole admission-record writer.
 
+`pytest-admission jobs [--root <directory>]` collects the project the same
+way and prints one JSON object on stdout mapping every collected node ID to the
+sorted names of the jobs whose sources select it; a node no job selects maps to
+`[]`. A project that declares no jobs maps every node to `[]`. Failures print
+their `[selection]` or `[collection]` lines to stderr and exit 1.
+
 Ordinary pytest sessions (including source collections and xdist workers)
 install the runtime sink refusal. They do not run reach analysis, admission
 checks or source-collection subprocesses. Test runs may opt in to writing a
@@ -223,6 +229,12 @@ path = "tests/allowlist.toml"
 format = "toml"
 field = "tests.nodes"
 ```
+
+A source may instead be a node-ID list, `{ list = "tests/cluster.toml", field = "node.id" }`.
+It selects the nodes the list holds, an exact node ID or a pytest parent
+selector, and reads the list as a hand-kept list does: `.toml` and `.py` paths
+need a `field`, any other path is a lines file and takes none. A list source
+runs no collection subprocess, so it carries no workflow arguments.
 
 Each source reads its pytest arguments from that workflow job's `run` steps.
 Literal `pytest`, `python -m pytest`, and prefixed commands such as `uv run

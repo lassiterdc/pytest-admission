@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from pytest_admission.config import Source
+from pytest_admission.config import ListSource, Source
 from pytest_admission.contract import git
 from pytest_admission.selection import SOURCE_COLLECTIONS, collect_source
 from pytest_admission.workflow_args import source_invocations
@@ -377,7 +377,7 @@ class SourceInventories:
         source_keys = {}
         for job in admission.jobs:
             for source in job.sources:
-                if source in source_keys:
+                if isinstance(source, ListSource) or source in source_keys:
                     continue
                 keys = source_keys[source] = set()
                 for invocation in source_invocations(root, source, admission.launchers):

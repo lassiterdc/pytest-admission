@@ -21,9 +21,21 @@ class Source:
 
 
 @dataclass(frozen=True)
+class ListSource:
+    """A job source that selects the node IDs a declared list holds."""
+
+    list: str
+    field: str | None = None
+
+    def declaration(self) -> "HandKeptList":
+        suffix = Path(self.list).suffix
+        return HandKeptList(self.list, {".toml": "toml", ".py": "python"}.get(suffix, "lines"), self.field)
+
+
+@dataclass(frozen=True)
 class Job:
     name: str
-    sources: tuple[Source, ...]
+    sources: tuple[Source | ListSource, ...]
     capabilities: tuple[str, ...] = ()
 
 
@@ -185,6 +197,10 @@ def _selection_config(table: dict, root: Path):
         for source in sources:
             if not isinstance(source, dict):
                 raise _invalid("jobs.sources", "expected a table")
+            if "list" in source:
+                _unknown_keys(source, {"list", "field"}, "jobs.sources.")
+                parsed.append(_list_source(root, source))
+                continue
             _unknown_keys(source, {"workflow", "job"}, "jobs.sources.")
             workflow = _project_path(root, source.get("workflow"), "jobs.sources.workflow")
             job = source.get("job")
@@ -214,3 +230,15 @@ def _selection_config(table: dict, root: Path):
         return tuple(lists)
 
     return tuple(jobs), launchers, read_declarations("hand_kept_lists"), read_declarations("simulation_lists")
+
+
+def _list_source(root: Path, source: dict) -> ListSource:
+    path = _project_path(root, source["list"], "jobs.sources.list")
+    field = source.get("field")
+    result = ListSource(path, field)
+    if result.declaration().format == "lines":
+        if field is not None:
+            raise _invalid("jobs.sources.field", "a lines list has no field")
+    elif not isinstance(field, str) or not field.strip():
+        raise _invalid("jobs.sources.field", "expected a non-empty field name")
+    return result

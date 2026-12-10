@@ -15,7 +15,7 @@ from pytest_admission.walk import ReachWalk
 from pytest_admission.contract import RECORD_MODE, check_contracts, git
 from pytest_admission.hand_kept import read_list
 from pytest_admission.record import parse_record, read_record
-from pytest_admission.selection import SOURCE_PREFIX, check_selection, start_sources
+from pytest_admission.selection import SOURCE_PREFIX, check_selection, record_job_map, start_sources
 from pytest_admission.timing import check_outcomes, start_outcome_sources, start_recorder
 
 
@@ -23,6 +23,7 @@ ADMISSION_CONFIG = pytest.StashKey[AdmissionConfig]()
 CHECK_FAILURES = pytest.StashKey[list[tuple[str, str]]]()
 CHECK_MODE = pytest.StashKey[bool]()
 SEED_MODE = pytest.StashKey[bool]()
+JOBS_MODE = pytest.StashKey[bool]()
 REACH_RECORDS = pytest.StashKey[dict]()
 SIMULATION_ENTRIES = pytest.StashKey[list[str]]()
 
@@ -55,7 +56,9 @@ def pytest_configure(config: pytest.Config) -> None:
     install_refusals(config, admission)
     config.addinivalue_line("markers", "contract(name): registered test contract")
     start_recorder(config, admission)
-    if not config.getoption("admission_source") and (
+    if config.stash.get(JOBS_MODE, False) and not config.getoption("admission_source"):
+        _check(config, "selection", start_sources, config, admission)
+    elif not config.getoption("admission_source") and (
         config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False)
     ):
         start = (start_outcome_sources if admission.tier_records is not None and admission.jobs
@@ -102,6 +105,9 @@ def simulation_entries(config, items, admission):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if config.stash.get(JOBS_MODE, False) and not config.getoption("admission_source"):
+        _check(config, "selection", record_job_map, config, items, config.stash[ADMISSION_CONFIG])
+        return
     seed = config.stash.get(SEED_MODE, False)
     if config.getoption("admission_source") or not (
         config.stash.get(CHECK_MODE, False) or config.stash.get(RECORD_MODE, False) or seed

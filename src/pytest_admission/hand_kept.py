@@ -55,3 +55,14 @@ def missing_entries(entries, nodeids: set[str]) -> list[str]:
         node == entry or node.startswith(entry + "::") or node.startswith(entry + "[")
         for node in nodeids
     )]
+
+
+def resolve_entries(entries, nodeids) -> set[str]:
+    """The nodes an exact node ID or pytest parent selector entry selects."""
+    wanted = set(entries)
+    selected = set()
+    for node in nodeids:
+        cuts = [index for index in range(len(node)) if node.startswith("::", index) or node[index] == "["]
+        if node in wanted or any(node[:index] in wanted for index in cuts):
+            selected.add(node)
+    return selected
