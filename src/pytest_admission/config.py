@@ -49,6 +49,7 @@ class HandKeptList:
 @dataclass(frozen=True)
 class AdmissionConfig:
     sinks: tuple[str, ...] = ()
+    attribute_sinks: tuple[str, ...] = ()
     relax: Relax | None = None
     project_roots: tuple[str, ...] = (".",)
     simulation_list: tuple[str, ...] = ()
@@ -99,7 +100,7 @@ def read_config(root: Path) -> AdmissionConfig:
     table = tool.get("pytest-admission", {})
     if not isinstance(table, dict):
         raise _invalid("pytest-admission", "expected a table")
-    _unknown_keys(table, {"sinks", "relax", "project_roots", "simulation_list", "registry", "record",
+    _unknown_keys(table, {"sinks", "attribute_sinks", "relax", "project_roots", "simulation_list", "registry", "record",
                           "jobs", "launchers", "hand_kept_lists", "simulation_lists",
                           "launch_executables", "launch_modules", "ceilings", "tier_records"})
     sinks = _strings(table.get("sinks", []), "sinks")
@@ -109,6 +110,12 @@ def read_config(root: Path) -> AdmissionConfig:
             part.isidentifier() for part in module.split(".") + attribute.split(".")
         ):
             raise _invalid("sinks", f"{sink!r}: expected 'module:qualified.callable'")
+    attribute_sinks = _strings(table.get("attribute_sinks", []), "attribute_sinks")
+    for sink in attribute_sinks:
+        if sink not in sinks:
+            raise _invalid("attribute_sinks", f"{sink!r}: not listed in sinks")
+        if "." not in sink.partition(":")[2]:
+            raise _invalid("attribute_sinks", f"{sink!r}: expected 'module:Class.method'")
     launch_executables = _strings(table.get("launch_executables", []), "launch_executables")
     for executable in launch_executables:
         if "/" in executable or "\\" in executable or any(ch.isspace() for ch in executable):
@@ -148,7 +155,7 @@ def read_config(root: Path) -> AdmissionConfig:
     tier_records = (root / Path(directory).expanduser()).resolve() if directory is not None else None
     jobs, launchers, lists, simulation_lists = _selection_config(table, root)
     return AdmissionConfig(
-        sinks=sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
+        sinks=sinks, attribute_sinks=attribute_sinks, relax=relax, project_roots=roots, simulation_list=simulation_list,
         registry=paths["registry"], record=paths["record"],
         jobs=jobs, launchers=launchers, hand_kept_lists=lists, simulation_lists=simulation_lists,
         launch_executables=launch_executables, launch_modules=launch_modules,

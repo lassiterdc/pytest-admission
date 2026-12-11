@@ -14,7 +14,7 @@ from pytest_admission.refusal import install_refusals
 from pytest_admission.walk import ReachWalk
 from pytest_admission.contract import RECORD_MODE, check_contracts, git
 from pytest_admission.hand_kept import read_list
-from pytest_admission.record import parse_record, read_record
+from pytest_admission.record import RISE_RULING, parse_record, read_record
 from pytest_admission.selection import SOURCE_PREFIX, check_selection, record_job_map, start_sources
 from pytest_admission.timing import check_outcomes, start_outcome_sources, start_recorder
 
@@ -26,6 +26,7 @@ SEED_MODE = pytest.StashKey[bool]()
 JOBS_MODE = pytest.StashKey[bool]()
 REACH_RECORDS = pytest.StashKey[dict]()
 SIMULATION_ENTRIES = pytest.StashKey[list[str]]()
+RISE_NOTICE = pytest.StashKey[str]()
 
 
 def _check(config, arm, callback, *args):
@@ -96,9 +97,17 @@ def simulation_entries(config, items, admission):
         if exists.returncode == 0:
             previous = parse_record(git(top, "show", f"{ancestor}:{relative}"), relative)
             if "simulation_listed" in previous and recorded > previous["simulation_listed"]:
-                errors.append(
-                    f"simulation_listed admission record may only fall: {previous['simulation_listed']} -> {recorded}"
-                )
+                ruling = read_record(path).get(RISE_RULING)
+                if isinstance(ruling, str) and ruling.strip() and ruling != previous.get(RISE_RULING):
+                    config.stash[RISE_NOTICE] = (
+                        f"simulation_listed rises {previous['simulation_listed']} -> {recorded} "
+                        f"under ruling: {ruling}"
+                    )
+                else:
+                    errors.append(
+                        f"simulation_listed admission record may only fall: "
+                        f"{previous['simulation_listed']} -> {recorded}"
+                    )
     if errors:
         raise pytest.UsageError("pytest-admission: simulation admission:\n" + "\n".join(errors))
 
@@ -123,6 +132,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     walk = ReachWalk(
         tuple((config.rootpath / path).resolve() for path in admission.project_roots),
         admission.sinks,
+        admission.attribute_sinks,
     )
     records = {}
     refused = []
@@ -153,6 +163,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if failures is None:
             raise pytest.UsageError(error)
         failures.append(("simulation", error))
+
+
+def pytest_report_collectionfinish(config: pytest.Config) -> list[str]:
+    notice = config.stash.get(RISE_NOTICE, None)
+    return [f"pytest-admission: {notice}"] if notice else []
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:

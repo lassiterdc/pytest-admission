@@ -77,6 +77,14 @@ project, not a copied alias. Target modules must be importable at session
 configuration time (use an installed package or pytest's `pythonpath` setting).
 Importing a target module must not itself launch work.
 
+`attribute_sinks` lists a subset of `sinks`, each `module:Class.method`. A call
+`X.name(...)` whose receiver `X` the walk cannot resolve, and whose `name` equals
+the method name of a listed entry, is a sink event for that entry, so a compile
+made through a fixture's returned object places the test in the
+`simulation-bearing` tier. Method names are not unique across a project, so the
+rule is opt-in per sink; a sink not listed keeps the dotted-prefix behaviour. An
+entry absent from `sinks` fails configuration.
+
 Before collection, `pytest_configure` imports and resolves every declared sink
 and wraps each one. The refusal acts at the launch, not at the sink's call:
 while a declared sink runs, a launch the configuration names fails the calling
@@ -130,7 +138,7 @@ The plugin is a test guard, not a sandbox: it does not intercept aliases that
 were already copied before configuration or launches outside declared sinks.
 
 No table (or no `sinks`) means no declared sinks. Configuration accepts only
-`sinks`, `relax`, `launch_executables`, `launch_modules`, `project_roots`,
+`sinks`, `attribute_sinks`, `relax`, `launch_executables`, `launch_modules`, `project_roots`,
 `simulation_list`, `registry`, `record`, `simulation_lists`, `jobs`,
 `launchers`, `hand_kept_lists`, `ceilings`, and `tier_records`; `relax` accepts only `env` and `values`.
 Unknown keys (`relax.scoped` among them), malformed tables, malformed callable
@@ -397,4 +405,12 @@ The record writer stores the total number of file entries as `simulation_listed`
 The check requires that count to match the record and refuses a recorded count
 above the review-base record. Removing entries therefore requires lowering the
 record in the same change. The writer refuses to increase an existing count.
+The record may carry `simulation_listed_rise_ruling`, a non-empty string naming
+the developer ruling that permits a rise. When the recorded count exceeds the
+review-base record's, the check (and `pytest-admission check --base`) admits it
+if and only if the record carries that string and the review-base record does
+not carry the same string, and prints the ruling beside the two counts. A ruling
+string therefore licenses one rise: once it is on the base, a later branch
+cannot rise under it again. The writer admits a rise only while the record
+already carries a ruling string.
 Pre-0.2.0 records without the field can be initialized by the writer.

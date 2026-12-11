@@ -21,9 +21,14 @@ class Reach:
 
 
 class ReachWalk:
-    def __init__(self, roots: tuple[Path, ...], sinks: tuple[str, ...]):
+    def __init__(self, roots: tuple[Path, ...], sinks: tuple[str, ...],
+                 attribute_sinks: tuple[str, ...] = ()):
         self.roots = roots
         self.sinks = {sink.replace(":", "."): sink for sink in sinks}
+        # Method name -> declared sinks it names; sink method names are not unique.
+        self.attribute_sinks: dict[str, list[str]] = {}
+        for sink in attribute_sinks:
+            self.attribute_sinks.setdefault(sink.rpartition(".")[2], []).append(sink)
         self.analysis = {}
         self.module_imports = {}
 
@@ -126,6 +131,10 @@ class ReachWalk:
                 prefix = dotted.rpartition('.')[0]
                 candidates = [value for key, value in self.sinks.items()
                               if prefix and key.startswith(prefix + '.')]
+                # An unresolved receiver calling a listed method name reaches that sink.
+                for reached in self.attribute_sinks.get(call.func.attr, ()):
+                    if reached not in candidates:
+                        candidates.append(reached)
             else:
                 candidates = []
             if sink is not None or candidates:

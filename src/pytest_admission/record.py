@@ -9,6 +9,9 @@ import pytest
 from pytest_admission.config import read_config
 
 
+RISE_RULING = "simulation_listed_rise_ruling"
+
+
 def parse_record(text: str, label: str) -> dict:
     try:
         data = json.loads(text)
@@ -22,6 +25,9 @@ def parse_record(text: str, label: str) -> dict:
     listed = data.get("simulation_listed", 0)
     if type(listed) is not int or listed < 0:
         raise pytest.UsageError(f"pytest-admission: record {label}: simulation_listed must be a non-negative integer")
+    ruling = data.get(RISE_RULING)
+    if RISE_RULING in data and (not isinstance(ruling, str) or not ruling.strip()):
+        raise pytest.UsageError(f"pytest-admission: record {label}: {RISE_RULING} must be a non-empty string")
     return data
 
 
@@ -75,7 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             "simulation_listed": len(collector.config.stash[SIMULATION_ENTRIES]),
         }
         for key, count in counts.items():
-            if key in previous and count > previous[key]:
+            licensed = key == "simulation_listed" and bool(str(previous.get(RISE_RULING, "")).strip())
+            if key in previous and count > previous[key] and not licensed:
                 raise pytest.UsageError(f"pytest-admission: {key} admission record may only fall: {previous[key]} -> {count}")
         if admission.jobs:
             gaps = collector.config.stash[SELECTION_GAPS]

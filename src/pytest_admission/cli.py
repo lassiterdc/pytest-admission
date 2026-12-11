@@ -58,6 +58,9 @@ def check(root: Path, base: str, *, seed: bool = False, jobs: bool = False) -> i
             if line.strip() and not line.startswith("reach artifact:"):
                 print(f"[{arm}] {line.strip()}", file=stream)
     if collector.config is not None:
+        rise = collector.config.stash.get(plugin.RISE_NOTICE, None)
+        if rise:
+            print(f"[simulation] {rise}", file=stream)
         for notice in collector.config.stash.get(OUTCOME_NOTICES, []):
             print(f"[outcomes] {notice}", file=stream)
     if status not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
